@@ -2,10 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 var settlementReferencePattern = regexp.MustCompile(`^[A-Z0-9]{5,20}$`)
@@ -71,6 +74,7 @@ func (a *App) confirmSettlement(w http.ResponseWriter, r *http.Request) {
 		JOIN orders o ON o.id=m.order_id JOIN buyers b ON b.id=o.buyer_id
 		WHERE e.match_id=$1::uuid
 		FOR UPDATE OF e`,r.PathValue("id")).Scan(&status,&amount,&farmerPhone,&buyerPhone)
+	if errors.Is(err, pgx.ErrNoRows) { http.Error(w,"settlement not found",http.StatusNotFound); return }
 	if err != nil { fail(w,err); return }
 
 	kind, nextStatus, recipient := "", "", ""
