@@ -93,11 +93,11 @@ func (a *App) recordB2CStatusCallback(w http.ResponseWriter,r *http.Request,time
 		if result,ok:=payload["Result"].(map[string]any);ok {
 			description=strings.TrimSpace(fmt.Sprint(result["ResultDesc"]))
 			if description=="<nil>" { description="Safaricom returned a transaction status result" }
-			if params,ok:=result["ResultParameters"].(map[string]any);ok {
+			if fmt.Sprint(result["ResultCode"])=="0" { if params,ok:=result["ResultParameters"].(map[string]any);ok {
 				if items,ok:=params["ResultParameter"].([]any);ok {
 					for _,item:=range items { if p,ok:=item.(map[string]any);ok && p["Key"]=="TransactionStatus" { description += " · TransactionStatus: "+fmt.Sprint(p["Value"]) } }
 				}
-			}
+			} }
 		}
 	}
 	tag,err:=a.db.Exec(ctx,`UPDATE b2c_disbursements SET status_query_status=$2,status_query_description=$3,status_query_payload=$4::jsonb,updated_at=now()
