@@ -30,6 +30,14 @@ services:
       REDIS_ADDR: redis:6379
       NATS_URL: nats://nats:4222
       PORT: "8080"
+      PAYMENTS_PROVIDER: ${PAYMENTS_PROVIDER:-mock}
+      MPESA_ENV: ${MPESA_ENV:-sandbox}
+      MPESA_CONSUMER_KEY: ${MPESA_CONSUMER_KEY:-}
+      MPESA_CONSUMER_SECRET: ${MPESA_CONSUMER_SECRET:-}
+      MPESA_SHORTCODE: ${MPESA_SHORTCODE:-174379}
+      MPESA_PASSKEY: ${MPESA_PASSKEY:-}
+      MPESA_CALLBACK_TOKEN: ${MPESA_CALLBACK_TOKEN:-}
+      MPESA_CALLBACK_URL: ${MPESA_CALLBACK_URL:-}
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_started }
