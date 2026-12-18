@@ -356,7 +356,10 @@ func (a *App) acceptMatch(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO escrow(match_id, amount_kes, status) VALUES ($1::uuid, $2, 'held')`, id, amount); err != nil {
+	escrowStatus := "held"
+	paymentEvent := "payment.held"
+	if _, ok := a.pay.(*darajaPayments); ok { escrowStatus = "pending"; paymentEvent = "payment.prompted" }
+	if _, err := tx.Exec(ctx, `INSERT INTO escrow(match_id, amount_kes, status) VALUES ($1::uuid, $2, $3)`, id, amount, escrowStatus); err != nil {
 		fail(w, err)
 		return
 	}
@@ -364,7 +367,7 @@ func (a *App) acceptMatch(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if err := emit(ctx, tx, "payment.held", map[string]any{"match_id": id, "amount_kes": amount}); err != nil {
+	if err := emit(ctx, tx, paymentEvent, map[string]any{"match_id": id, "amount_kes": amount}); err != nil {
 		fail(w, err)
 		return
 	}
@@ -372,7 +375,9 @@ func (a *App) acceptMatch(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "accepted", "escrow_kes": amount})
+	responseStatus := "accepted"
+	if escrowStatus == "pending" { responseStatus = "awaiting_payment" }
+	writeJSON(w, http.StatusOK, map[string]any{"status": responseStatus, "escrow_kes": amount})
 }
 
 func (a *App) pickupMatch(w http.ResponseWriter, r *http.Request) {
@@ -386,6 +391,9 @@ func (a *App) pickupMatch(w http.ResponseWriter, r *http.Request) {
 
 	var lotID string
 	var qty float64
+	var escrowReady bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM escrow WHERE match_id=$1::uuid AND status='held')`, id).Scan(&escrowReady); err != nil { fail(w, err); return }
+	if !escrowReady { conflict(w, "buyer payment has not been confirmed by M-Pesa yet"); return }
 	err = tx.QueryRow(ctx, `UPDATE matches SET status = 'picked_up', updated_at = now()
 		WHERE id = $1::uuid AND status = 'accepted'
 		  AND ($3 = 'admin' OR transporter_id = (SELECT id FROM transporters WHERE user_id = $2::uuid))
@@ -439,15 +447,14 @@ func (a *App) deliverMatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var amount float64
-	if err := tx.QueryRow(ctx, `UPDATE escrow SET status = 'released', settled_at = now()
-		WHERE match_id = $1::uuid AND status = 'held' RETURNING amount_kes`, id).Scan(&amount); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT amount_kes FROM escrow WHERE match_id=$1::uuid AND status='held' FOR UPDATE`, id).Scan(&amount); err != nil {
 		fail(w, err)
 		return
 	}
-	if err := a.pay.Release(ctx, id, amount); err != nil {
-		fail(w, err)
-		return
-	}
+	escrowStatus := "released"
+	payoutErr := a.pay.Release(ctx, id, amount)
+	if errors.Is(payoutErr, ErrPayoutPending) { escrowStatus = "payout_pending" } else if payoutErr != nil { fail(w, payoutErr); return }
+	if _, err := tx.Exec(ctx, `UPDATE escrow SET status=$2, settled_at=now() WHERE match_id=$1::uuid AND status='held'`, id, escrowStatus); err != nil { fail(w, err); return }
 	stmts := []struct {
 		sql  string
 		args []any
@@ -470,7 +477,9 @@ func (a *App) deliverMatch(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if err := emit(ctx, tx, "payment.released", map[string]any{"match_id": id, "amount_kes": amount}); err != nil {
+	paymentEvent := "payment.released"
+	if escrowStatus == "payout_pending" { paymentEvent = "payment.payout_pending" }
+	if err := emit(ctx, tx, paymentEvent, map[string]any{"match_id": id, "amount_kes": amount}); err != nil {
 		fail(w, err)
 		return
 	}
@@ -478,7 +487,7 @@ func (a *App) deliverMatch(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "delivered", "released_kes": amount})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "delivered", "payout_status": escrowStatus, "amount_kes": amount})
 }
 
 // declineMatch compensates: quantities return to the lot and order, escrow is refunded, vehicle freed.
@@ -509,18 +518,16 @@ func (a *App) declineMatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var refund float64
-	err = tx.QueryRow(ctx, `UPDATE escrow SET status = 'refunded', settled_at = now()
-		WHERE match_id = $1::uuid AND status = 'held' RETURNING amount_kes`, id).Scan(&refund)
+	err = tx.QueryRow(ctx, `SELECT amount_kes FROM escrow WHERE match_id=$1::uuid AND status='held' FOR UPDATE`, id).Scan(&refund)
 	if err == nil {
-		if err := a.pay.Refund(ctx, id, refund); err != nil {
-			fail(w, err)
-			return
-		}
-		emit(ctx, tx, "payment.refunded", map[string]any{"match_id": id, "amount_kes": refund})
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		fail(w, err)
-		return
-	}
+		refundStatus := "refunded"
+		refundErr := a.pay.Refund(ctx, id, refund)
+		if errors.Is(refundErr, ErrPayoutPending) { refundStatus = "refund_pending" } else if refundErr != nil { fail(w, refundErr); return }
+		if _, err := tx.Exec(ctx, `UPDATE escrow SET status=$2, settled_at=now() WHERE match_id=$1::uuid AND status='held'`, id, refundStatus); err != nil { fail(w, err); return }
+		event := "payment.refunded"; if refundStatus == "refund_pending" { event = "payment.refund_pending" }
+		if err := emit(ctx, tx, event, map[string]any{"match_id": id, "amount_kes": refund}); err != nil { fail(w, err); return }
+	} else if !errors.Is(err, pgx.ErrNoRows) { fail(w, err); return }
+	if _, err := tx.Exec(ctx, `UPDATE escrow SET status='cancelled' WHERE match_id=$1::uuid AND status='pending'`, id); err != nil { fail(w, err); return }
 	for _, q := range []struct {
 		sql  string
 		args []any
