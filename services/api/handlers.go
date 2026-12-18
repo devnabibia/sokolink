@@ -686,8 +686,8 @@ func (a *App) listPayments(w http.ResponseWriter,r *http.Request) {
 	defer rows.Close()
 	out:=make([]map[string]any,0)
 	for rows.Next(){
-		var matchID,status,description,escrowStatus string
-		var receipt *string
+		var matchID,status string
+		var description,escrowStatus,receipt *string
 		var amount int64
 		var created time.Time
 		if err:=rows.Scan(&matchID,&amount,&status,&receipt,&description,&created,&escrowStatus);err!=nil{fail(w,err);return}
