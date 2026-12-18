@@ -70,6 +70,8 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/orders", a.postOrder)
 
 	mux.HandleFunc("GET /api/payments", a.listPayments)
+	mux.HandleFunc("GET /api/settlements", a.listSettlements)
+	mux.HandleFunc("POST /api/settlements/{id}/confirm", a.confirmSettlement)
 	mux.HandleFunc("GET /api/matches", a.listJSON(`
 		SELECT m.id::text, m.status, l.crop, m.quantity_kg, m.price_per_kg,
 		       (m.quantity_kg * m.price_per_kg)::float8 AS amount_kes,
