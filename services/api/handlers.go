@@ -85,7 +85,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/matches/{id}/decline", a.declineMatch)
 
 	mux.HandleFunc("GET /api/transporters", a.listJSON(`
-		SELECT id::text, name, vehicle, capacity_kg, available, lat, lng FROM transporters ORDER BY name`))
+		SELECT id::text, name, concat('••••', right(phone, 4)) AS phone, vehicle, capacity_kg, available, lat, lng FROM transporters ORDER BY name`))
 	mux.HandleFunc("POST /api/transporters", a.postTransporter)
 	mux.HandleFunc("POST /api/transporters/{id}/location", a.postLocation)
 	mux.HandleFunc("GET /api/transporters/nearby", a.nearbyTransporters)
@@ -581,6 +581,7 @@ func (a *App) postTransporter(w http.ResponseWriter, r *http.Request) {
 		WHERE transporters.user_id = EXCLUDED.user_id
 		RETURNING id::text`, in.Name, in.Phone, in.Vehicle, in.CapacityKg, in.Lat, in.Lng, currentClaims(r).UserID).Scan(&id)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) { conflict(w, "that transporter phone is already linked to another or unverified profile"); return }
 		fail(w, err)
 		return
 	}
