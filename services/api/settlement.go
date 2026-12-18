@@ -78,6 +78,9 @@ func (a *App) confirmSettlement(w http.ResponseWriter, r *http.Request) {
 		FOR UPDATE OF e`,r.PathValue("id")).Scan(&status,&amount,&farmerPhone,&buyerPhone)
 	if errors.Is(err, pgx.ErrNoRows) { http.Error(w,"settlement not found",http.StatusNotFound); return }
 	if err != nil { fail(w,err); return }
+	var activeAttempt bool
+	if err := tx.QueryRow(ctx,`SELECT EXISTS(SELECT 1 FROM b2c_disbursements WHERE match_id=$1::uuid AND status IN ('submitting','accepted','submission_unknown','timed_out'))`,r.PathValue("id")).Scan(&activeAttempt); err != nil { fail(w,err); return }
+	if activeAttempt { conflict(w,"a B2C request is active or awaiting reconciliation; do not manually confirm or send again"); return }
 
 	kind, nextStatus, recipient := "", "", ""
 	switch status {
