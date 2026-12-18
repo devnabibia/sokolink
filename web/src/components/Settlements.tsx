@@ -16,6 +16,13 @@ export function SettlementsPanel() {
   }
   useEffect(() => { void load() }, [])
 
+  async function queryStatus(item: Settlement) {
+    setBusy(item.match_id); setError('')
+    try { await api.queryB2CStatus(item.match_id); await load() }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not check transaction status') }
+    finally { setBusy('') }
+  }
+
   async function dispatch(item: Settlement) {
     setBusy(item.match_id); setError('')
     try { await api.dispatchB2C(item.match_id); await load() }
@@ -47,7 +54,9 @@ export function SettlementsPanel() {
                 <span>B2C status: {item.b2c_status || 'not sent'}</span>
                 {item.b2c_transaction_id && <span>Receipt: {item.b2c_transaction_id}</span>}
               </div>
+              {item.status_query_description && <p className="hint">Safaricom status: {item.status_query_description}</p>}
               <div className="line">
+                {['accepted','submission_unknown','timed_out'].includes(item.b2c_status || '') && <button type="button" disabled={busy === item.match_id || ['submitting','accepted'].includes(item.status_query_status || '')} onClick={() => void queryStatus(item)}>{busy === item.match_id ? 'Checking…' : 'Check M-Pesa status'}</button>}
                 <button type="button" disabled={busy === item.match_id || ['accepted','submitting','submission_unknown','timed_out'].includes(item.b2c_status || '')} onClick={() => void dispatch(item)}>
                   {busy === item.match_id ? 'Sending…' : item.b2c_status === 'failed' || item.b2c_status === 'rejected' ? 'Retry B2C payment' : 'Send B2C payment'}
                 </button>
