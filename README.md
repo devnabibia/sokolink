@@ -63,7 +63,7 @@ Lifecycle: proposed → accepted (escrow held) → picked_up → delivered (escr
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | /api/lots, /api/orders, /api/matches, /api/transporters, /api/warehouses, /api/events, /api/stats, /api/crops | Authenticated reads |
+| GET | /api/lots, /api/orders, /api/matches, /api/payments, /api/transporters, /api/warehouses, /api/events, /api/stats, /api/crops | Authenticated reads; payment history is buyer/admin scoped |
 | POST | /api/lots | Farmer lists produce |
 | POST | /api/orders | Buyer posts demand |
 | POST | /api/lots/{id}/store | Reserve nearest cold room |
