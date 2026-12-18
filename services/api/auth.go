@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net"
 	"strconv"
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
@@ -48,8 +49,7 @@ func (a *App) authenticate(next http.Handler)http.Handler{
 }
 func currentClaims(r *http.Request)authClaims{claims,_:=r.Context().Value(authContextKey{}).(authClaims);return claims}
 
-// Action-level role checks. Marketplace data ownership must also be scoped by
-// profile/user IDs before this service is exposed to real customers.
+// Action-level role checks are paired with profile ownership predicates in handlers.go.
 func authorize(next http.Handler)http.Handler{
 	return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
 		role:=currentClaims(r).Role;if r.Method!="POST"{next.ServeHTTP(w,r);return}
@@ -78,10 +78,11 @@ func (a *App) secureRoutes()http.Handler{
 func authRateLimit(rdb *redis.Client, action string, limit int64, window time.Duration, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
 		ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second);defer cancel()
-		key:="auth:rate:"+action+":"+r.RemoteAddr
+		host,_,splitErr:=net.SplitHostPort(r.RemoteAddr);if splitErr!=nil{host=r.RemoteAddr}
+		key:="auth:rate:"+action+":"+host
 		count,err:=rdb.Incr(ctx,key).Result()
 		if err!=nil{writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"authentication temporarily unavailable"});return}
-		if count==1{if err:=rdb.Expire(ctx,key,window).Err();err!=nil{writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"authentication temporarily unavailable"});return}}
+		if count==1{if err:=rdb.Expire(ctx,key,window).Err();err!=nil{_ = rdb.Del(context.Background(),key).Err();writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"authentication temporarily unavailable"});return}}
 		if count>limit{w.Header().Set("Retry-After",strconv.Itoa(int(window.Seconds())));writeJSON(w,http.StatusTooManyRequests,map[string]string{"error":"too many authentication attempts; try again later"});return}
 		next.ServeHTTP(w,r)
 	})
