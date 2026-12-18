@@ -64,8 +64,9 @@ export default function App() {
 
   const ok = (text: string) => { setToast({ text, bad: false }); refresh() }
   const bad = (text: string) => setToast({ text, bad: true })
-  async function run(fn: () => Promise<unknown>, success: string) {
-    try { await fn(); ok(success) } catch (e) { bad(e instanceof Error ? e.message : 'Something went wrong') }
+  async function run(fn: () => Promise<unknown>, success: string | ((result: unknown) => string)) {
+    try { const result = await fn(); ok(typeof success === 'function' ? success(result) : success) }
+    catch (e) { bad(e instanceof Error ? e.message : 'Something went wrong') }
   }
 
   if (!user) return <AuthScreen onAuthenticated={u => { setUser(u); refresh() }} />
@@ -83,9 +84,13 @@ export default function App() {
       <div className={toast ? (toast.bad ? 'toast bad' : 'toast') : 'toast hidden'} role="status" aria-live="polite">{toast?.text}</div>
       {tab === 'board' && <main><StatsStrip stats={board.stats} /><div className="grid">
         <LotsPanel lots={board.lots} onStore={id => run(() => api.coldStore(id), 'Lot moved to a cold room.')} />
-        <MatchesPanel matches={board.matches} onAction={(id, action) => run(() => api.matchAction(id, action), {
-          accept: 'Accepted. Payment is held in escrow.', pickup: 'Marked as picked up.', deliver: 'Delivery confirmed and payment released.', decline: 'Match cancelled and quantities returned.',
-        }[action])} />
+        <MatchesPanel matches={board.matches} onAction={(id, action) => run(() => api.matchAction(id, action), (result => {
+          const data = result as { status?: string; payout_status?: string }
+          if (action === 'accept' && data.status === 'awaiting_payment') return 'STK Push sent to the buyer. Waiting for M-Pesa confirmation.'
+          if (action === 'deliver' && data.payout_status === 'payout_pending') return 'Delivery confirmed. Payout is pending manual settlement.'
+          if (action === 'decline') return 'Match cancelled. Any required refund is tracked for settlement.'
+          return { accept: 'Accepted. Payment is held in escrow.', pickup: 'Marked as picked up.', deliver: 'Delivery confirmed and payment released.', decline: 'Match cancelled.' }[action]
+        })} />
         <ActivityPanel events={board.events} />
       </div></main>}
       {tab === 'lot' && <main className="narrow"><ListLotForm crops={board.crops} onDone={ok} onError={bad} /></main>}
