@@ -85,7 +85,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/matches/{id}/decline", a.declineMatch)
 
 	mux.HandleFunc("GET /api/transporters", a.listJSON(`
-		SELECT id::text, name, phone, vehicle, capacity_kg, available, lat, lng FROM transporters ORDER BY name`))
+		SELECT id::text, name, vehicle, capacity_kg, available, lat, lng FROM transporters ORDER BY name`))
 	mux.HandleFunc("POST /api/transporters", a.postTransporter)
 	mux.HandleFunc("POST /api/transporters/{id}/location", a.postLocation)
 	mux.HandleFunc("GET /api/transporters/nearby", a.nearbyTransporters)
@@ -116,7 +116,7 @@ type LotInput struct {
 	HarvestedAt *time.Time `json:"harvested_at"`
 }
 
-func (a *App) createLot(ctx context.Context, in LotInput) (string, error) {
+func (a *App) createLot(ctx context.Context, userID string, in LotInput) (string, error) {
 	if in.FarmerPhone == "" || in.Crop == "" || in.QuantityKg <= 0 {
 		return "", badInput("farmer_phone, crop and a positive quantity_kg are required")
 	}
@@ -149,9 +149,11 @@ func (a *App) createLot(ctx context.Context, in LotInput) (string, error) {
 	}
 	var farmerID string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO farmers(name, phone, lat, lng) VALUES ($1, $2, $3, $4)
+		INSERT INTO farmers(name, phone, lat, lng, user_id) VALUES ($1, $2, $3, $4, $5::uuid)
 		ON CONFLICT (phone) DO UPDATE SET name = EXCLUDED.name, lat = EXCLUDED.lat, lng = EXCLUDED.lng
-		RETURNING id::text`, in.FarmerName, in.FarmerPhone, in.Lat, in.Lng).Scan(&farmerID); err != nil {
+		WHERE farmers.user_id = EXCLUDED.user_id
+		RETURNING id::text`, in.FarmerName, in.FarmerPhone, in.Lat, in.Lng, userID).Scan(&farmerID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) { return "", badInput("that farmer phone is already linked to another or unverified profile") }
 		return "", err
 	}
 	expires := harvested.Add(time.Duration(shelf * float64(time.Hour)))
@@ -176,7 +178,7 @@ func (a *App) postLot(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	id, err := a.createLot(r.Context(), in)
+	id, err := a.createLot(r.Context(), currentClaims(r).UserID, in)
 	if err != nil {
 		fail(w, err)
 		return
@@ -198,8 +200,9 @@ func (a *App) storeLot(w http.ResponseWriter, r *http.Request) {
 	var crop string
 	var kg, lat, lng float64
 	err = tx.QueryRow(ctx, `SELECT crop, remaining_kg, lat, lng FROM lots
-		WHERE id = $1::uuid AND status = 'open' AND stored_in IS NULL AND remaining_kg > 0 FOR UPDATE`,
-		r.PathValue("id")).Scan(&crop, &kg, &lat, &lng)
+		WHERE id = $1::uuid AND status = 'open' AND stored_in IS NULL AND remaining_kg > 0
+		  AND farmer_id = (SELECT id FROM farmers WHERE user_id = $2::uuid) FOR UPDATE`,
+		r.PathValue("id"), currentClaims(r).UserID).Scan(&crop, &kg, &lat, &lng)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			conflict(w, "lot is not open, is already in storage, or has nothing left to store")
@@ -294,9 +297,11 @@ func (a *App) postOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	var buyerID, orderID string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO buyers(name, phone, lat, lng) VALUES ($1, $2, $3, $4)
+		INSERT INTO buyers(name, phone, lat, lng, user_id) VALUES ($1, $2, $3, $4, $5::uuid)
 		ON CONFLICT (phone) DO UPDATE SET name = EXCLUDED.name, lat = EXCLUDED.lat, lng = EXCLUDED.lng
-		RETURNING id::text`, in.BuyerName, in.BuyerPhone, in.Lat, in.Lng).Scan(&buyerID); err != nil {
+		WHERE buyers.user_id = EXCLUDED.user_id
+		RETURNING id::text`, in.BuyerName, in.BuyerPhone, in.Lat, in.Lng, currentClaims(r).UserID).Scan(&buyerID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) { fail(w, badInput("that buyer phone is already linked to another or unverified profile")); return }
 		fail(w, err)
 		return
 	}
@@ -336,7 +341,8 @@ func (a *App) acceptMatch(w http.ResponseWriter, r *http.Request) {
 	var qty, price float64
 	err = tx.QueryRow(ctx, `UPDATE matches SET status = 'accepted', updated_at = now()
 		WHERE id = $1::uuid AND status = 'proposed' AND transporter_id IS NOT NULL
-		RETURNING quantity_kg, price_per_kg`, id).Scan(&qty, &price)
+		  AND ($3 = 'admin' OR transporter_id = (SELECT id FROM transporters WHERE user_id = $2::uuid))
+		RETURNING quantity_kg, price_per_kg`, id, currentClaims(r).UserID, currentClaims(r).Role).Scan(&qty, &price)
 	if errors.Is(err, pgx.ErrNoRows) {
 		conflict(w, "match is not awaiting acceptance, or no vehicle is assigned yet")
 		return
@@ -381,7 +387,9 @@ func (a *App) pickupMatch(w http.ResponseWriter, r *http.Request) {
 	var lotID string
 	var qty float64
 	err = tx.QueryRow(ctx, `UPDATE matches SET status = 'picked_up', updated_at = now()
-		WHERE id = $1::uuid AND status = 'accepted' RETURNING lot_id::text, quantity_kg`, id).Scan(&lotID, &qty)
+		WHERE id = $1::uuid AND status = 'accepted'
+		  AND ($3 = 'admin' OR transporter_id = (SELECT id FROM transporters WHERE user_id = $2::uuid))
+		RETURNING lot_id::text, quantity_kg`, id, currentClaims(r).UserID, currentClaims(r).Role).Scan(&lotID, &qty)
 	if errors.Is(err, pgx.ErrNoRows) {
 		conflict(w, "match must be accepted before pickup")
 		return
@@ -417,9 +425,10 @@ func (a *App) deliverMatch(w http.ResponseWriter, r *http.Request) {
 
 	var lotID, orderID, transporterID string
 	var qty float64
-	err = tx.QueryRow(ctx, `UPDATE matches SET status = 'delivered', updated_at = now()
-		WHERE id = $1::uuid AND status = 'picked_up'
-		RETURNING lot_id::text, order_id::text, COALESCE(transporter_id::text, ''), quantity_kg`, id).
+	err = tx.QueryRow(ctx, `UPDATE matches m SET status = 'delivered', updated_at = now()
+		FROM orders o WHERE m.id = $1::uuid AND m.order_id = o.id AND m.status = 'picked_up'
+		  AND ($3 = 'admin' OR o.buyer_id = (SELECT id FROM buyers WHERE user_id = $2::uuid))
+		RETURNING m.lot_id::text, m.order_id::text, COALESCE(m.transporter_id::text, ''), m.quantity_kg`, id, currentClaims(r).UserID, currentClaims(r).Role).
 		Scan(&lotID, &orderID, &transporterID, &qty)
 	if errors.Is(err, pgx.ErrNoRows) {
 		conflict(w, "match must be picked up before delivery")
@@ -484,9 +493,12 @@ func (a *App) declineMatch(w http.ResponseWriter, r *http.Request) {
 
 	var lotID, orderID, transporterID string
 	var qty float64
-	err = tx.QueryRow(ctx, `UPDATE matches SET status = 'cancelled', updated_at = now()
-		WHERE id = $1::uuid AND status IN ('proposed','accepted')
-		RETURNING lot_id::text, order_id::text, COALESCE(transporter_id::text, ''), quantity_kg`, id).
+	err = tx.QueryRow(ctx, `UPDATE matches m SET status = 'cancelled', updated_at = now()
+		FROM lots l, orders o WHERE m.id = $1::uuid AND m.lot_id = l.id AND m.order_id = o.id
+		  AND m.status IN ('proposed','accepted')
+		  AND ($3 = 'admin' OR o.buyer_id = (SELECT id FROM buyers WHERE user_id = $2::uuid)
+		       OR m.transporter_id = (SELECT id FROM transporters WHERE user_id = $2::uuid))
+		RETURNING m.lot_id::text, m.order_id::text, COALESCE(m.transporter_id::text, ''), m.quantity_kg`, id, currentClaims(r).UserID, currentClaims(r).Role).
 		Scan(&lotID, &orderID, &transporterID, &qty)
 	if errors.Is(err, pgx.ErrNoRows) {
 		conflict(w, "only proposed or accepted matches can be declined")
@@ -563,10 +575,11 @@ func (a *App) postTransporter(w http.ResponseWriter, r *http.Request) {
 	}
 	var id string
 	err := a.db.QueryRow(r.Context(), `
-		INSERT INTO transporters(name, phone, vehicle, capacity_kg, lat, lng) VALUES ($1,$2,$3,$4,$5,$6)
+		INSERT INTO transporters(name, phone, vehicle, capacity_kg, lat, lng, user_id) VALUES ($1,$2,$3,$4,$5,$6,$7::uuid)
 		ON CONFLICT (phone) DO UPDATE SET name = EXCLUDED.name, vehicle = EXCLUDED.vehicle,
 		  capacity_kg = EXCLUDED.capacity_kg, lat = EXCLUDED.lat, lng = EXCLUDED.lng
-		RETURNING id::text`, in.Name, in.Phone, in.Vehicle, in.CapacityKg, in.Lat, in.Lng).Scan(&id)
+		WHERE transporters.user_id = EXCLUDED.user_id
+		RETURNING id::text`, in.Name, in.Phone, in.Vehicle, in.CapacityKg, in.Lat, in.Lng, currentClaims(r).UserID).Scan(&id)
 	if err != nil {
 		fail(w, err)
 		return
@@ -585,8 +598,9 @@ func (a *App) postLocation(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	tag, err := a.db.Exec(r.Context(), `UPDATE transporters SET lat = $2, lng = $3 WHERE id = $1::uuid`,
-		r.PathValue("id"), in.Lat, in.Lng)
+	tag, err := a.db.Exec(r.Context(), `UPDATE transporters SET lat = $2, lng = $3 WHERE id = $1::uuid
+		AND ($4 = 'admin' OR user_id = $5::uuid)`,
+		r.PathValue("id"), in.Lat, in.Lng, currentClaims(r).Role, currentClaims(r).UserID)
 	if err != nil {
 		fail(w, err)
 		return
