@@ -14,28 +14,23 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-type authClaims struct {
-	UserID string `json:"sub"`
-	Role string `json:"role"`
-	Exp int64 `json:"exp"`
-}
+type authClaims struct { UserID string `json:"sub"`; Role string `json:"role"`; Exp int64 `json:"exp"` }
 type authContextKey struct{}
 
 func (a *App) signToken(claims authClaims) (string,error) {
-	payload,err:=json.Marshal(claims); if err!=nil{return "",err}
+	payload,err:=json.Marshal(claims);if err!=nil{return "",err}
 	body:=base64.RawURLEncoding.EncodeToString(payload)
-	mac:=hmac.New(sha256.New,a.authSecret); mac.Write([]byte(body))
+	mac:=hmac.New(sha256.New,a.authSecret);mac.Write([]byte(body))
 	return body+"."+base64.RawURLEncoding.EncodeToString(mac.Sum(nil)),nil
 }
-func (a *App) verifyToken(token string) (authClaims,bool) {
-	var claims authClaims
-	parts:=strings.Split(token,"."); if len(parts)!=2{return claims,false}
-	mac:=hmac.New(sha256.New,a.authSecret); mac.Write([]byte(parts[0]))
-	sig,err:=base64.RawURLEncoding.DecodeString(parts[1]); if err!=nil||!hmac.Equal(sig,mac.Sum(nil)){return claims,false}
-	payload,err:=base64.RawURLEncoding.DecodeString(parts[0]); if err!=nil||json.Unmarshal(payload,&claims)!=nil{return claims,false}
+func (a *App) verifyToken(token string)(authClaims,bool){
+	var claims authClaims;parts:=strings.Split(token,".");if len(parts)!=2{return claims,false}
+	mac:=hmac.New(sha256.New,a.authSecret);mac.Write([]byte(parts[0]))
+	sig,err:=base64.RawURLEncoding.DecodeString(parts[1]);if err!=nil||!hmac.Equal(sig,mac.Sum(nil)){return claims,false}
+	payload,err:=base64.RawURLEncoding.DecodeString(parts[0]);if err!=nil||json.Unmarshal(payload,&claims)!=nil{return claims,false}
 	return claims,claims.UserID!=""&&claims.Exp>time.Now().Unix()
 }
-func (a *App) authenticate(next http.Handler) http.Handler {
+func (a *App) authenticate(next http.Handler)http.Handler{
 	return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
 		header:=strings.TrimSpace(r.Header.Get("Authorization"))
 		if !strings.HasPrefix(header,"Bearer "){writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"authentication required"});return}
@@ -48,21 +43,45 @@ func (a *App) authenticate(next http.Handler) http.Handler {
 		next.ServeHTTP(w,r.WithContext(context.WithValue(r.Context(),authContextKey{},claims)))
 	})
 }
-func currentClaims(r *http.Request) authClaims { claims,_:=r.Context().Value(authContextKey{}).(authClaims); return claims }
+func currentClaims(r *http.Request)authClaims{claims,_:=r.Context().Value(authContextKey{}).(authClaims);return claims}
 
-func (a *App) secureRoutes() http.Handler {
-	inner:=a.routes()
-	mux:=http.NewServeMux()
-	mux.HandleFunc("POST /api/auth/register",a.register)
-	mux.HandleFunc("POST /api/auth/login",a.login)
-	mux.Handle("/api/",a.authenticate(inner))
-	mux.Handle("/healthz",inner)
-	mux.Handle("/readyz",inner)
-	mux.Handle("/ussd",inner)
-	return cors(mux)
+// authorize limits write operations by marketplace role. Record ownership checks
+// are still required before production launch; this is an action-level boundary.
+func authorize(next http.Handler)http.Handler{
+	return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+		role:=currentClaims(r).Role
+		if r.Method!="POST"{next.ServeHTTP(w,r);return}
+		path:=r.URL.Path
+		allowed:=true
+		switch {
+		case path=="/api/lots"||strings.HasSuffix(path,"/store"):
+			allowed=role=="farmer"||role=="admin"
+		case path=="/api/orders":
+			allowed=role=="buyer"||role=="admin"
+		case path=="/api/transporters"||strings.Contains(path,"/location"):
+			allowed=role=="transporter"||role=="admin"
+		case strings.Contains(path,"/matches/")&&strings.HasSuffix(path,"/accept"),
+		     strings.Contains(path,"/matches/")&&strings.HasSuffix(path,"/pickup"):
+			allowed=role=="transporter"||role=="admin"
+		case strings.Contains(path,"/matches/")&&strings.HasSuffix(path,"/deliver"):
+			allowed=role=="buyer"||role=="admin"
+		case strings.Contains(path,"/matches/")&&strings.HasSuffix(path,"/decline"):
+			allowed=role=="buyer"||role=="transporter"||role=="admin"
+		}
+		if !allowed{writeJSON(w,http.StatusForbidden,map[string]string{"error":"your account role cannot perform this action"});return}
+		next.ServeHTTP(w,r)
+	})
 }
 
-func (a *App) register(w http.ResponseWriter,r *http.Request) {
+func (a *App) secureRoutes()http.Handler{
+	inner:=a.routes();mux:=http.NewServeMux()
+	mux.HandleFunc("POST /api/auth/register",a.register)
+	mux.HandleFunc("POST /api/auth/login",a.login)
+	mux.Handle("/api/",a.authenticate(authorize(inner)))
+	mux.Handle("/healthz",inner);mux.Handle("/readyz",inner);mux.Handle("/ussd",inner)
+	return cors(mux)
+}
+func (a *App) register(w http.ResponseWriter,r *http.Request){
 	var in struct{Name string `json:"name"`;Phone string `json:"phone"`;Email string `json:"email"`;Password string `json:"password"`;Role string `json:"role"`}
 	if err:=readJSON(r,&in);err!=nil{fail(w,err);return}
 	in.Name=strings.TrimSpace(in.Name);in.Phone=strings.TrimSpace(in.Phone);in.Email=strings.ToLower(strings.TrimSpace(in.Email));in.Role=strings.TrimSpace(in.Role)
@@ -78,7 +97,7 @@ func (a *App) register(w http.ResponseWriter,r *http.Request) {
 	token,err:=a.signToken(authClaims{UserID:id,Role:in.Role,Exp:time.Now().Add(24*time.Hour).Unix()});if err!=nil{fail(w,err);return}
 	writeJSON(w,http.StatusCreated,map[string]any{"token":token,"token_type":"Bearer","expires_in":86400,"user":map[string]string{"id":id,"name":in.Name,"phone":in.Phone,"email":in.Email,"role":in.Role}})
 }
-func (a *App) login(w http.ResponseWriter,r *http.Request) {
+func (a *App) login(w http.ResponseWriter,r *http.Request){
 	var in struct{Identifier string `json:"identifier"`;Password string `json:"password"`}
 	if err:=readJSON(r,&in);err!=nil{fail(w,err);return}
 	identifier:=strings.TrimSpace(in.Identifier);if identifier==""||in.Password==""{fail(w,badInput("identifier and password are required"));return}
