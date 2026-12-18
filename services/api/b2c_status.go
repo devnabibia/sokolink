@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -88,20 +89,36 @@ func (a *App) recordB2CStatusCallback(w http.ResponseWriter,r *http.Request,time
 	ctx,cancel:=context.WithTimeout(r.Context(),5*time.Second); defer cancel()
 	description:="Safaricom transaction status query timed out"
 	status:="timed_out"
+	transactionStatus, receipt := "", ""
+	var amountKES any
 	if !timedOut {
 		status="result_received"
 		if result,ok:=payload["Result"].(map[string]any);ok {
 			description=strings.TrimSpace(fmt.Sprint(result["ResultDesc"]))
 			if description=="<nil>" { description="Safaricom returned a transaction status result" }
-			if fmt.Sprint(result["ResultCode"])=="0" { if params,ok:=result["ResultParameters"].(map[string]any);ok {
-				if items,ok:=params["ResultParameter"].([]any);ok {
-					for _,item:=range items { if p,ok:=item.(map[string]any);ok && p["Key"]=="TransactionStatus" { description += " · TransactionStatus: "+fmt.Sprint(p["Value"]) } }
+			if fmt.Sprint(result["ResultCode"])=="0" {
+				if params,ok:=result["ResultParameters"].(map[string]any);ok {
+					if items,ok:=params["ResultParameter"].([]any);ok {
+						for _,item:=range items {
+							p,ok:=item.(map[string]any); if !ok { continue }
+							key,value:=fmt.Sprint(p["Key"]),p["Value"]
+							switch key {
+							case "TransactionStatus": transactionStatus=strings.TrimSpace(fmt.Sprint(value))
+							case "ReceiptNo","TransactionReceipt": receipt=strings.TrimSpace(fmt.Sprint(value))
+							case "Amount","TransactionAmount":
+								switch n:=value.(type) { case float64: amountKES=int64(n); case string: if parsed,e:=strconv.ParseFloat(n,64); e==nil { amountKES=int64(parsed) } }
+							}
+						}
+					}
 				}
-			} }
+				description += " · TransactionStatus: "+transactionStatus
+				if receipt!="" { description += " · Receipt: "+receipt }
+			}
 		}
 	}
-	tag,err:=a.db.Exec(ctx,`UPDATE b2c_disbursements SET status_query_status=$2,status_query_description=$3,status_query_payload=$4::jsonb,updated_at=now()
-		WHERE status_query_originator_id=$1 AND status_query_status IN ('submitting','accepted','request_unknown')`,queryID,status,description,string(raw))
+	tag,err:=a.db.Exec(ctx,`UPDATE b2c_disbursements SET status_query_status=$2,status_query_description=$3,status_query_payload=$4::jsonb,
+		status_query_transaction_status=NULLIF($5,''),status_query_receipt=NULLIF($6,''),status_query_amount_kes=$7,updated_at=now()
+		WHERE status_query_originator_id=$1 AND status_query_status IN ('submitting','accepted','request_unknown')`,queryID,status,description,string(raw),transactionStatus,receipt,amountKES)
 	if err!=nil { http.Error(w,"database error",http.StatusInternalServerError); return }
 	if tag.RowsAffected()==0 { writeJSON(w,http.StatusOK,map[string]string{"status":"already_processed_or_unknown"}); return }
 	writeJSON(w,http.StatusOK,map[string]string{"status":status})
