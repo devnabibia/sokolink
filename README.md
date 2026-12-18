@@ -25,7 +25,7 @@ Public endpoints:
 
 All /api/* marketplace endpoints require Authorization: Bearer <token>. Write actions are role-gated. Admin accounts cannot self-register; configure ADMIN_EMAIL, ADMIN_PHONE, and ADMIN_PASSWORD (at least 12 characters) to bootstrap the first admin on API startup. Set AUTH_SECRET to a random secret of at least 32 characters in production. Set USSD_CALLBACK_TOKEN to a separate random secret of at least 32 characters; the USSD gateway must send it as X-USSD-Token (or the token form field). Never use the local development signing key in a deployed environment.
 
-For an existing database, apply migrations in order: db/003_users.sql, db/004_profile_ownership.sql, db/005_daraja_payments.sql, then db/006_settlement_audit.sql before deploying this API version. The profile-ownership migration adds explicit user links to farmer, buyer and transporter profiles. Existing profiles remain unclaimed; they are never silently assigned to a new account based only on a matching phone number. SQL files in db/ are automatically applied only when a new Docker Postgres data volume is initialized; they are not an automatic migration system for an existing hosted database.
+For an existing database, apply migrations in order: db/003_users.sql, db/004_profile_ownership.sql, db/005_daraja_payments.sql, then db/006_settlement_audit.sql and db/007_b2c_disbursements.sql before deploying this API version. The profile-ownership migration adds explicit user links to farmer, buyer and transporter profiles. Existing profiles remain unclaimed; they are never silently assigned to a new account based only on a matching phone number. SQL files in db/ are automatically applied only when a new Docker Postgres data volume is initialized; they are not an automatic migration system for an existing hosted database.
 
 ## M-Pesa Daraja sandbox setup
 
@@ -39,7 +39,21 @@ Set these server-side environment variables on the API service (never in the Rea
 
 The callback URL must be reachable by Safaricom. The callback token is appended as a query parameter by the API. STK request acceptance is not payment confirmation: only a matching successful callback with the expected checkout ID, amount and buyer phone changes escrow to held. Callback processing is idempotent.
 
-The initial integration collects into the configured SokoLink shortcode. A marketplace serving independent merchants may require each merchant's own Daraja credentials or an approved aggregator arrangement; do not collect on behalf of third parties without Safaricom's approval. B2C payout and reversal automation are intentionally not enabled yet. Use sandbox credentials only for testing.
+The initial integration collects into the configured SokoLink shortcode. A marketplace serving independent merchants may require each merchant's own Daraja credentials or an approved aggregator arrangement; do not collect on behalf of third parties without Safaricom's approval. B2C payout and refund disbursement requests are implemented behind an admin action and remain pending until Safaricom's asynchronous result callback confirms success. B2C reversals are not supported by Safaricom's API; refunds are separate B2C payments. Use sandbox credentials only for testing.
+
+## M-Pesa B2C disbursements
+
+Configure these server-side variables on the API service; never put them in the dashboard:
+- `MPESA_B2C_INITIATOR_NAME`: the Daraja API initiator username with the ORG B2C API initiator role.
+- `MPESA_B2C_SECURITY_CREDENTIAL`: the base64 RSA-encrypted initiator password generated with the matching Safaricom environment certificate (PKCS #1.5).
+- `MPESA_B2C_SHORTCODE`: approved B2C or one-account shortcode.
+- `MPESA_B2C_RESULT_URL`: public HTTPS URL ending in `/api/payments/mpesa/b2c/result`.
+- `MPESA_B2C_TIMEOUT_URL`: public HTTPS URL ending in `/api/payments/mpesa/b2c/timeout`.
+- `MPESA_B2C_CALLBACK_TOKEN`: a separate random secret of at least 32 characters.
+
+The admin-only Settlements tab can submit a pending farmer payout or buyer refund. Each request is recorded before calling Safaricom with a unique originator conversation ID. An accepted acknowledgement is not payment confirmation. Only a successful result callback with matching amount, recipient and receipt changes escrow to `released` or `refunded` and writes the settlement audit. Failed attempts can be retried; network-ambiguous and timed-out requests are deliberately blocked from automatic retry until reconciled. B2C refunds are new payments to the buyer, not transaction reversals. Do not enable real-money disbursements until Safaricom has approved the B2C product, shortcode, initiator and credentials.
+
+Apply `db/007_b2c_disbursements.sql` after the earlier migrations. B2C uses the same Daraja OAuth consumer key/secret as STK but separate initiator credentials.
 
 ## Settlement reconciliation
 
