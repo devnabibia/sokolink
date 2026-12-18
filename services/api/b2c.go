@@ -138,6 +138,10 @@ func (a *App) markB2CSubmission(id,status,description string) {
 	_,_ = a.db.Exec(ctx,`UPDATE b2c_disbursements SET status=$2,result_description=$3,updated_at=now() WHERE id=$1::uuid AND status='submitting'`,id,status,description)
 }
 
+func b2cResultCanSettle(status string) bool {
+	return status == "submitting" || status == "accepted" || status == "submission_unknown" || status == "timed_out"
+}
+
 type b2cResultPayload struct {
 	Result struct {
 		OriginatorConversationID string `json:"OriginatorConversationID"`
@@ -162,12 +166,14 @@ func (a *App) b2cResult(w http.ResponseWriter,r *http.Request) {
 	for _,p:=range res.ResultParameters.Items { params[p.Key]=callbackValueString(p.Value) }
 	ctx,cancel:=context.WithTimeout(r.Context(),5*time.Second);defer cancel()
 	tx,err:=a.db.Begin(ctx);if err!=nil {http.Error(w,"database unavailable",http.StatusServiceUnavailable);return};defer tx.Rollback(ctx)
-	var id,matchID,kind,status,phone,initiatedBy string
+	var id,matchID,kind,status,phone,initiatedBy,conversationID string
 	var amount int64
-	err=tx.QueryRow(ctx,`SELECT id::text,match_id::text,kind,status,recipient_phone,amount_kes,initiated_by::text FROM b2c_disbursements WHERE originator_conversation_id=$1 FOR UPDATE`,res.OriginatorConversationID).Scan(&id,&matchID,&kind,&status,&phone,&amount,&initiatedBy)
+	err=tx.QueryRow(ctx,`SELECT id::text,match_id::text,kind,status,recipient_phone,amount_kes,initiated_by::text,COALESCE(conversation_id,'') FROM b2c_disbursements WHERE originator_conversation_id=$1 FOR UPDATE`,res.OriginatorConversationID).Scan(&id,&matchID,&kind,&status,&phone,&amount,&initiatedBy,&conversationID)
 	if errors.Is(err,pgx.ErrNoRows) {http.Error(w,"unknown B2C request",http.StatusNotFound);return}
 	if err!=nil {http.Error(w,"database error",http.StatusInternalServerError);return}
 	if status=="success"||status=="failed" {writeJSON(w,http.StatusOK,map[string]string{"status":"already_processed"});return}
+	if !b2cResultCanSettle(status) { http.Error(w,"B2C request is not in a callback-eligible state",http.StatusConflict); return }
+	if conversationID!="" && res.ConversationID!="" && conversationID!=res.ConversationID { http.Error(w,"B2C callback conversation does not match the accepted request",http.StatusConflict); return }
 	raw,_:=json.Marshal(payload)
 	if res.ResultCode==0 {
 		receipt:=params["TransactionReceipt"]
