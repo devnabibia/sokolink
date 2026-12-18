@@ -19,8 +19,7 @@ type authContextKey struct{}
 
 func (a *App) signToken(claims authClaims) (string,error) {
 	payload,err:=json.Marshal(claims);if err!=nil{return "",err}
-	body:=base64.RawURLEncoding.EncodeToString(payload)
-	mac:=hmac.New(sha256.New,a.authSecret);mac.Write([]byte(body))
+	body:=base64.RawURLEncoding.EncodeToString(payload);mac:=hmac.New(sha256.New,a.authSecret);mac.Write([]byte(body))
 	return body+"."+base64.RawURLEncoding.EncodeToString(mac.Sum(nil)),nil
 }
 func (a *App) verifyToken(token string)(authClaims,bool){
@@ -37,48 +36,33 @@ func (a *App) authenticate(next http.Handler)http.Handler{
 		claims,ok:=a.verifyToken(strings.TrimSpace(strings.TrimPrefix(header,"Bearer ")))
 		if !ok{writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"invalid or expired token"});return}
 		var active bool
-		if err:=a.db.QueryRow(r.Context(),`SELECT active FROM users WHERE id=$1::uuid`,claims.UserID).Scan(&active);err!=nil||!active{
-			writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"account unavailable"});return
-		}
+		if err:=a.db.QueryRow(r.Context(),`SELECT active FROM users WHERE id=$1::uuid`,claims.UserID).Scan(&active);err!=nil||!active{writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"account unavailable"});return}
 		next.ServeHTTP(w,r.WithContext(context.WithValue(r.Context(),authContextKey{},claims)))
 	})
 }
 func currentClaims(r *http.Request)authClaims{claims,_:=r.Context().Value(authContextKey{}).(authClaims);return claims}
 
-// authorize limits write operations by marketplace role. Record ownership checks
-// are still required before production launch; this is an action-level boundary.
+// Action-level role checks. Marketplace data ownership must also be scoped by
+// profile/user IDs before this service is exposed to real customers.
 func authorize(next http.Handler)http.Handler{
 	return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
-		role:=currentClaims(r).Role
-		if r.Method!="POST"{next.ServeHTTP(w,r);return}
-		path:=r.URL.Path
-		allowed:=true
-		switch {
-		case path=="/api/lots"||strings.HasSuffix(path,"/store"):
-			allowed=role=="farmer"||role=="admin"
-		case path=="/api/orders":
-			allowed=role=="buyer"||role=="admin"
-		case path=="/api/transporters"||strings.Contains(path,"/location"):
-			allowed=role=="transporter"||role=="admin"
-		case strings.Contains(path,"/matches/")&&strings.HasSuffix(path,"/accept"),
-		     strings.Contains(path,"/matches/")&&strings.HasSuffix(path,"/pickup"):
-			allowed=role=="transporter"||role=="admin"
-		case strings.Contains(path,"/matches/")&&strings.HasSuffix(path,"/deliver"):
-			allowed=role=="buyer"||role=="admin"
-		case strings.Contains(path,"/matches/")&&strings.HasSuffix(path,"/decline"):
-			allowed=role=="buyer"||role=="transporter"||role=="admin"
+		role:=currentClaims(r).Role;if r.Method!="POST"{next.ServeHTTP(w,r);return}
+		path:=r.URL.Path;allowed:=true
+		switch{
+		case path=="/api/lots"||strings.HasSuffix(path,"/store"):allowed=role=="farmer"||role=="admin"
+		case path=="/api/orders":allowed=role=="buyer"||role=="admin"
+		case path=="/api/transporters"||strings.Contains(path,"/location"):allowed=role=="transporter"||role=="admin"
+		case strings.Contains(path,"/matches/")&&(strings.HasSuffix(path,"/accept")||strings.HasSuffix(path,"/pickup")):allowed=role=="transporter"||role=="admin"
+		case strings.Contains(path,"/matches/")&&strings.HasSuffix(path,"/deliver"):allowed=role=="buyer"||role=="admin"
+		case strings.Contains(path,"/matches/")&&strings.HasSuffix(path,"/decline"):allowed=role=="buyer"||role=="transporter"||role=="admin"
 		}
-		if !allowed{writeJSON(w,http.StatusForbidden,map[string]string{"error":"your account role cannot perform this action"});return}
-		next.ServeHTTP(w,r)
+		if !allowed{writeJSON(w,http.StatusForbidden,map[string]string{"error":"your account role cannot perform this action"});return};next.ServeHTTP(w,r)
 	})
 }
-
 func (a *App) secureRoutes()http.Handler{
 	inner:=a.routes();mux:=http.NewServeMux()
-	mux.HandleFunc("POST /api/auth/register",a.register)
-	mux.HandleFunc("POST /api/auth/login",a.login)
-	mux.Handle("/api/",a.authenticate(authorize(inner)))
-	mux.Handle("/healthz",inner);mux.Handle("/readyz",inner);mux.Handle("/ussd",inner)
+	mux.HandleFunc("POST /api/auth/register",a.register);mux.HandleFunc("POST /api/auth/login",a.login)
+	mux.Handle("/api/",a.authenticate(authorize(inner)));mux.Handle("/healthz",inner);mux.Handle("/readyz",inner);mux.Handle("/ussd",inner)
 	return cors(mux)
 }
 func (a *App) register(w http.ResponseWriter,r *http.Request){
@@ -86,10 +70,7 @@ func (a *App) register(w http.ResponseWriter,r *http.Request){
 	if err:=readJSON(r,&in);err!=nil{fail(w,err);return}
 	in.Name=strings.TrimSpace(in.Name);in.Phone=strings.TrimSpace(in.Phone);in.Email=strings.ToLower(strings.TrimSpace(in.Email));in.Role=strings.TrimSpace(in.Role)
 	if in.Name==""||in.Phone==""||len(in.Password)<10{fail(w,badInput("name, phone and a password of at least 10 characters are required"));return}
-	if in.Role!="farmer"&&in.Role!="buyer"&&in.Role!="transporter"&&in.Role!="admin"{fail(w,badInput("role must be farmer, buyer or transporter"));return}
-	if in.Role=="admin"&&(os.Getenv("ADMIN_EMAIL")==""||in.Email!=strings.ToLower(strings.TrimSpace(os.Getenv("ADMIN_EMAIL")))){
-		writeJSON(w,http.StatusForbidden,map[string]string{"error":"admin registration is restricted"});return
-	}
+	if in.Role!="farmer"&&in.Role!="buyer"&&in.Role!="transporter"{fail(w,badInput("role must be farmer, buyer or transporter"));return}
 	hash,err:=bcrypt.GenerateFromPassword([]byte(in.Password),bcrypt.DefaultCost);if err!=nil{fail(w,err);return}
 	var id string
 	err=a.db.QueryRow(r.Context(),`INSERT INTO users(name,phone,email,password_hash,role) VALUES($1,$2,NULLIF($3,''),$4,$5) RETURNING id::text`,in.Name,in.Phone,in.Email,string(hash),in.Role).Scan(&id)
@@ -106,6 +87,17 @@ func (a *App) login(w http.ResponseWriter,r *http.Request){
 	if err!=nil||bcrypt.CompareHashAndPassword([]byte(hash),[]byte(in.Password))!=nil{writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"invalid credentials"});return}
 	token,err:=a.signToken(authClaims{UserID:id,Role:role,Exp:time.Now().Add(24*time.Hour).Unix()});if err!=nil{fail(w,err);return}
 	writeJSON(w,http.StatusOK,map[string]any{"token":token,"token_type":"Bearer","expires_in":86400,"user":map[string]string{"id":id,"name":name,"phone":phone,"email":email,"role":role}})
+}
+func (a *App) ensureAdmin(ctx context.Context)error{
+	email:=strings.ToLower(strings.TrimSpace(os.Getenv("ADMIN_EMAIL")));phone:=strings.TrimSpace(os.Getenv("ADMIN_PHONE"));password:=os.Getenv("ADMIN_PASSWORD")
+	if email==""&&phone==""&&password==""{return nil}
+	if email==""||phone==""||len(password)<12{return badInput("set ADMIN_EMAIL, ADMIN_PHONE and ADMIN_PASSWORD (at least 12 characters) together")}
+	var exists bool
+	if err:=a.db.QueryRow(ctx,`SELECT EXISTS(SELECT 1 FROM users WHERE email=$1 OR phone=$2)`,email,phone).Scan(&exists);err!=nil{return err}
+	if exists{return nil}
+	hash,err:=bcrypt.GenerateFromPassword([]byte(password),bcrypt.DefaultCost);if err!=nil{return err}
+	_,err=a.db.Exec(ctx,`INSERT INTO users(name,phone,email,password_hash,role) VALUES($1,$2,$3,$4,'admin')`,env("ADMIN_NAME","SokoLink Administrator"),phone,email,string(hash))
+	return err
 }
 func newAuthSecret()([]byte,error){
 	secret:=os.Getenv("AUTH_SECRET")
