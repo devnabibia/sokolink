@@ -39,7 +39,7 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: SessionUser) 
           <label className="field">Account type<select value={role} onChange={e => setRole(e.target.value)}><option value="farmer">Farmer</option><option value="buyer">Buyer</option><option value="transporter">Transporter</option></select></label>
           <label className="field">Email (optional)<input type="email" value={email} onChange={e => setEmail(e.target.value)} autoComplete="email" /></label>
         </>}
-        <label className="field">Phone number<input required value={phone} onChange={e => setPhone(e.target.value)} autoComplete="username" placeholder="+254..." /></label>
+        <label className="field">Phone number or email<input required value={phone} onChange={e => setPhone(e.target.value)} autoComplete="username" placeholder="+254..." /></label>
         <label className="field">Password<input required type="password" minLength={mode === 'register' ? 10 : undefined} value={password} onChange={e => setPassword(e.target.value)} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} /></label>
         {error && <p className="auth-error" role="alert">{error}</p>}
         <button type="submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}</button>
@@ -68,7 +68,7 @@ export default function App() {
     try { await fn(); ok(success) } catch (e) { bad(e instanceof Error ? e.message : 'Something went wrong') }
   }
 
-  if (!user) return <AuthScreen onAuthenticated={setUser} />
+  if (!user) return <AuthScreen onAuthenticated={u => { setUser(u); refresh() }} />
 
   return (
     <div className="app">
