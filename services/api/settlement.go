@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -25,7 +26,10 @@ func (a *App) listSettlements(w http.ResponseWriter, r *http.Request) {
 		       COALESCE((SELECT d.status FROM b2c_disbursements d WHERE d.match_id=m.id ORDER BY d.created_at DESC LIMIT 1), ''),
 		       COALESCE((SELECT d.transaction_id FROM b2c_disbursements d WHERE d.match_id=m.id ORDER BY d.created_at DESC LIMIT 1), ''),
 		       COALESCE((SELECT d.status_query_status FROM b2c_disbursements d WHERE d.match_id=m.id ORDER BY d.created_at DESC LIMIT 1), ''),
-		       COALESCE((SELECT d.status_query_description FROM b2c_disbursements d WHERE d.match_id=m.id ORDER BY d.created_at DESC LIMIT 1), '')
+		       COALESCE((SELECT d.status_query_description FROM b2c_disbursements d WHERE d.match_id=m.id ORDER BY d.created_at DESC LIMIT 1), ''),
+		       COALESCE((SELECT d.status_query_receipt FROM b2c_disbursements d WHERE d.match_id=m.id ORDER BY d.created_at DESC LIMIT 1), ''),
+		       COALESCE((SELECT d.status_query_transaction_status FROM b2c_disbursements d WHERE d.match_id=m.id ORDER BY d.created_at DESC LIMIT 1), ''),
+		       COALESCE((SELECT d.status_query_amount_kes FROM b2c_disbursements d WHERE d.match_id=m.id ORDER BY d.created_at DESC LIMIT 1), 0)
 		FROM escrow e
 		JOIN matches m ON m.id=e.match_id
 		JOIN lots l ON l.id=m.lot_id
@@ -38,17 +42,18 @@ func (a *App) listSettlements(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	out := make([]map[string]any, 0)
 	for rows.Next() {
-		var matchID, status, kind, phone, name, crop, b2cStatus, b2cTransactionID, queryStatus, queryDescription string
+		var matchID, status, kind, phone, name, crop, b2cStatus, b2cTransactionID, queryStatus, queryDescription, queryReceipt, queryTransactionStatus string
+		var queryAmount int64
 		var amount int64
 		var quantity float64
-		if err := rows.Scan(&matchID,&status,&amount,&kind,&phone,&name,&crop,&quantity,&b2cStatus,&b2cTransactionID,&queryStatus,&queryDescription); err != nil { fail(w,err); return }
+		if err := rows.Scan(&matchID,&status,&amount,&kind,&phone,&name,&crop,&quantity,&b2cStatus,&b2cTransactionID,&queryStatus,&queryDescription,&queryReceipt,&queryTransactionStatus,&queryAmount); err != nil { fail(w,err); return }
 		masked := "••••" 
 		if len(phone) >= 4 { masked += phone[len(phone)-4:] }
 		out = append(out, map[string]any{
 			"match_id":matchID, "status":status, "kind":kind, "amount_kes":amount,
 			"recipient_name":name, "recipient_phone_masked":masked, "crop":crop,
 			"quantity_kg":quantity, "b2c_status":b2cStatus, "b2c_transaction_id":b2cTransactionID,
-			"status_query_status":queryStatus, "status_query_description":queryDescription,
+			"status_query_status":queryStatus, "status_query_description":queryDescription, "status_query_receipt":queryReceipt, "status_query_transaction_status":queryTransactionStatus, "status_query_amount_kes":queryAmount,
 		})
 	}
 	if err := rows.Err(); err != nil { fail(w,err); return }
@@ -81,9 +86,21 @@ func (a *App) confirmSettlement(w http.ResponseWriter, r *http.Request) {
 		FOR UPDATE OF e`,r.PathValue("id")).Scan(&status,&amount,&farmerPhone,&buyerPhone)
 	if errors.Is(err, pgx.ErrNoRows) { http.Error(w,"settlement not found",http.StatusNotFound); return }
 	if err != nil { fail(w,err); return }
-	var activeAttempt bool
-	if err := tx.QueryRow(ctx,`SELECT EXISTS(SELECT 1 FROM b2c_disbursements WHERE match_id=$1::uuid AND status IN ('submitting','accepted','submission_unknown','timed_out') AND NOT (status_query_status='result_received' AND status_query_description ILIKE '%TransactionStatus: Completed%'))`,r.PathValue("id")).Scan(&activeAttempt); err != nil { fail(w,err); return }
-	if activeAttempt { conflict(w,"a B2C request is active or awaiting reconciliation; do not manually confirm or send again"); return }
+	var unresolved bool
+	var verifiedReceipt, transactionStatus string
+	var queriedAmount int64
+	err = tx.QueryRow(ctx, `SELECT
+		EXISTS(SELECT 1 FROM b2c_disbursements WHERE match_id=$1::uuid AND status IN ('submitting','accepted','submission_unknown','timed_out')
+		  AND NOT (status_query_status='result_received' AND lower(COALESCE(status_query_transaction_status,''))='completed' AND COALESCE(status_query_receipt,'')<>'')),
+		COALESCE((SELECT status_query_receipt FROM b2c_disbursements WHERE match_id=$1::uuid ORDER BY created_at DESC LIMIT 1),''),
+		COALESCE((SELECT status_query_transaction_status FROM b2c_disbursements WHERE match_id=$1::uuid ORDER BY created_at DESC LIMIT 1),''),
+		COALESCE((SELECT status_query_amount_kes FROM b2c_disbursements WHERE match_id=$1::uuid ORDER BY created_at DESC LIMIT 1),0)`,r.PathValue("id")).Scan(&unresolved,&verifiedReceipt,&transactionStatus,&queriedAmount)
+	if err != nil { fail(w,err); return }
+	if unresolved { conflict(w,"a B2C request is active or awaiting verified reconciliation; do not manually confirm or send again"); return }
+	if verifiedReceipt!="" {
+		if !strings.EqualFold(transactionStatus,"Completed") || in.Reference!=verifiedReceipt { conflict(w,"receipt must exactly match the completed Safaricom transaction-status result"); return }
+		if queriedAmount>0 && queriedAmount!=amount { conflict(w,fmt.Sprintf("Safaricom reported KES %d but escrow expects KES %d",queriedAmount,amount)); return }
+	}
 
 	kind, nextStatus, recipient := "", "", ""
 	switch status {
