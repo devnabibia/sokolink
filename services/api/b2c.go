@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -95,7 +96,7 @@ func (a *App) dispatchB2C(w http.ResponseWriter, r *http.Request) {
 	if err := tx.Commit(ctx); err != nil { fail(w,err); return }
 
 	token, err := d.accessToken(ctx)
-	if err != nil { a.markB2CSubmission(attemptID,"submission_unknown",err.Error()); fail(w,err); return }
+	if err != nil { a.markB2CSubmission(attemptID,"rejected",err.Error()); fail(w,err); return }
 	resultURL, timeoutURL := callbackWithToken(cfg.resultURL,cfg.callbackToken), callbackWithToken(cfg.timeoutURL,cfg.callbackToken)
 	payload := map[string]any{
 		"OriginatorConversationID":originator, "InitiatorName":cfg.initiator,
