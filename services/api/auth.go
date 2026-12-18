@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"github.com/jackc/pgx/v5"
 	"os"
 	"strings"
 	"time"
@@ -92,9 +93,13 @@ func (a *App) ensureAdmin(ctx context.Context)error{
 	email:=strings.ToLower(strings.TrimSpace(os.Getenv("ADMIN_EMAIL")));phone:=strings.TrimSpace(os.Getenv("ADMIN_PHONE"));password:=os.Getenv("ADMIN_PASSWORD")
 	if email==""&&phone==""&&password==""{return nil}
 	if email==""||phone==""||len(password)<12{return badInput("set ADMIN_EMAIL, ADMIN_PHONE and ADMIN_PASSWORD (at least 12 characters) together")}
-	var exists bool
-	if err:=a.db.QueryRow(ctx,`SELECT EXISTS(SELECT 1 FROM users WHERE email=$1 OR phone=$2)`,email,phone).Scan(&exists);err!=nil{return err}
-	if exists{return nil}
+	var existingRole string
+	err:=a.db.QueryRow(ctx,`SELECT role FROM users WHERE email=$1 OR phone=$2 LIMIT 1`,email,phone).Scan(&existingRole)
+	if err==nil {
+		if existingRole!="admin" { return badInput("configured administrator email or phone is already registered to a non-admin account") }
+		return nil
+	}
+	if err!=pgx.ErrNoRows { return err }
 	hash,err:=bcrypt.GenerateFromPassword([]byte(password),bcrypt.DefaultCost);if err!=nil{return err}
 	_,err=a.db.Exec(ctx,`INSERT INTO users(name,phone,email,password_hash,role) VALUES($1,$2,$3,$4,'admin')`,env("ADMIN_NAME","SokoLink Administrator"),phone,email,string(hash))
 	return err
