@@ -120,7 +120,7 @@ export function MatchesPanel({ matches, onAction }: { matches: Match[]; onAction
                 {m.status === 'proposed' && (
                   <>
                     <button disabled={!m.transporter} onClick={() => onAction(m.id, 'accept')}>
-                      Accept and fund escrow
+                      Accept and request payment
                     </button>
                     <button className="quiet" onClick={() => onAction(m.id, 'decline')}>
                       Decline
@@ -158,7 +158,12 @@ function describe(e: EventRow): { text: string; tone: string } {
     case 'match.cancelled': return { text: `Match cancelled, ${n('kg')} kg back in the pool`, tone: 'warn' }
     case 'pickup.completed': return { text: `Picked up ${n('kg')} kg`, tone: '' }
     case 'delivery.confirmed': return { text: `Delivered ${n('kg')} kg`, tone: 'good' }
-    case 'payment.held': return { text: `KES ${n('amount_kes')} held in escrow`, tone: '' }
+    case 'payment.prompted': return { text: `M-Pesa payment prompt sent for KES ${n('amount_kes')}`, tone: '' }
+    case 'payment.held': return { text: `KES ${n('amount_kes')} confirmed and held in escrow`, tone: '' }
+    case 'payment.failed': return { text: `M-Pesa payment failed for KES ${n('amount_kes')}`, tone: 'bad' }
+    case 'payment.payout_pending': return { text: `KES ${n('amount_kes')} awaiting farmer/transporter payout`, tone: 'warn' }
+    case 'payment.refund_pending': return { text: `KES ${n('amount_kes')} awaiting refund settlement`, tone: 'warn' }
+    case 'payment.refund_required': return { text: `KES ${n('amount_kes')} was collected after cancellation and needs refund settlement`, tone: 'bad' }
     case 'payment.released': return { text: `KES ${n('amount_kes')} paid out`, tone: 'good' }
     case 'payment.refunded': return { text: `KES ${n('amount_kes')} refunded`, tone: 'warn' }
     case 'storage.reserved': return { text: `${n('kg')} kg ${s('crop')} moved to ${s('warehouse')}`, tone: '' }
