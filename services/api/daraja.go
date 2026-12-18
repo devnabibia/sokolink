@@ -140,8 +140,9 @@ func (d *darajaPayments) callback(w http.ResponseWriter,r *http.Request){
 		result="success"
 	}
 	tx,err:=d.db.Begin(ctx);if err!=nil{http.Error(w,"database unavailable",http.StatusServiceUnavailable);return};defer tx.Rollback(ctx)
+	rawPayload,marshalErr:=json.Marshal(payload);if marshalErr!=nil{http.Error(w,"invalid callback payload",http.StatusBadRequest);return}
 	tag,err:=tx.Exec(ctx,`UPDATE payment_transactions SET status=$2,mpesa_receipt=$3,result_code=$4,result_description=$5,callback_payload=$6::jsonb,updated_at=now()
-		WHERE checkout_request_id=$1 AND status='pending'`,cb.CheckoutRequestID,result,receipt,cb.ResultCode,cb.ResultDesc,mustJSON(payload))
+		WHERE checkout_request_id=$1 AND status='pending'`,cb.CheckoutRequestID,result,receipt,cb.ResultCode,cb.ResultDesc,string(rawPayload))
 	if err!=nil||tag.RowsAffected()==0 {http.Error(w,"could not record callback",http.StatusConflict);return}
 	escrowStatus:="failed";event:="payment.failed"
 	if result=="success"{escrowStatus="held";event="payment.held"}
