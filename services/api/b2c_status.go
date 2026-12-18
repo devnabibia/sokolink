@@ -114,7 +114,8 @@ func (a *App) recordB2CStatusCallback(w http.ResponseWriter,r *http.Request,time
 			description=strings.TrimSpace(fmt.Sprint(result["ResultDesc"]))
 			if description=="<nil>" { description="Safaricom returned a transaction status result" }
 		}
-		transactionStatus,receipt,amount := extractB2CStatusEvidence(payload)
+		var amount int64
+		transactionStatus,receipt,amount = extractB2CStatusEvidence(payload)
 		if amount>0 { amountKES=amount }
 		if transactionStatus!="" { description += " · TransactionStatus: "+transactionStatus }
 		if receipt!="" { description += " · Receipt: "+receipt }
