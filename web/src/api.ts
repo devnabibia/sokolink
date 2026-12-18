@@ -4,7 +4,7 @@ export interface SessionUser { id: string; name: string; phone: string; email: s
 export interface Settlement {
   match_id: string; status: 'payout_pending' | 'refund_pending'; kind: 'payout' | 'refund'
   amount_kes: number; recipient_name: string; recipient_phone_masked: string; crop: string; quantity_kg: number
-  b2c_status?: string; b2c_transaction_id?: string; status_query_status?: string; status_query_description?: string
+  b2c_status?: string; b2c_transaction_id?: string; status_query_status?: string; status_query_description?: string; status_query_receipt?: string; status_query_transaction_status?: string; status_query_amount_kes?: number
 }
 interface AuthResponse { token: string; user: SessionUser; expires_in: number }
 
