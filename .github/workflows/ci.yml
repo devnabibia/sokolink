@@ -19,6 +19,9 @@ jobs:
         with:
           go-version: "1.22"
           cache-dependency-path: services/api/go.mod
+      - name: Resolve Go modules
+        working-directory: services/api
+        run: go mod tidy
       - name: Test API
         working-directory: services/api
         run: go test ./...
