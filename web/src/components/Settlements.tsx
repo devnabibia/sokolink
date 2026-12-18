@@ -7,6 +7,7 @@ export function SettlementsPanel() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState('')
+  const [references, setReferences] = useState<Record<string, string>>({})
 
   async function load() {
     setLoading(true); setError('')
@@ -23,6 +24,15 @@ export function SettlementsPanel() {
     finally { setBusy('') }
   }
 
+  async function confirmCompleted(item: Settlement) {
+    const reference = (references[item.match_id] || '').trim()
+    if (!reference) { setError('Enter the M-Pesa receipt before confirming.'); return }
+    setBusy(item.match_id); setError('')
+    try { await api.confirmSettlement(item.match_id, reference); setReferences(current => ({ ...current, [item.match_id]: '' })); await load() }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not confirm settlement') }
+    finally { setBusy('') }
+  }
+
   async function dispatch(item: Settlement) {
     setBusy(item.match_id); setError('')
     try { await api.dispatchB2C(item.match_id); await load() }
@@ -35,6 +45,7 @@ export function SettlementsPanel() {
       <section>
         <h2>Settlement reconciliation</h2>
         <p className="hint">Send approved B2C payouts to farmers and refunds to buyers. Escrow updates only after Safaricom confirms the transfer.</p>
+        <button type="button" onClick={() => void load()} disabled={loading || !!busy}>Refresh settlements</button>
         {error && <p className="auth-error" role="alert">{error}</p>}
         {loading && <p className="empty">Loading pending settlements…</p>}
         {!loading && items.length === 0 && <p className="empty">No settlements are waiting for reconciliation.</p>}
@@ -55,6 +66,10 @@ export function SettlementsPanel() {
                 {item.b2c_transaction_id && <span>Receipt: {item.b2c_transaction_id}</span>}
               </div>
               {item.status_query_description && <p className="hint">Safaricom status: {item.status_query_description}</p>}
+              {item.status_query_description?.includes('TransactionStatus: Completed') && <div className="line">
+                <input aria-label="M-Pesa receipt reference" placeholder="M-Pesa receipt" value={references[item.match_id] || ''} onChange={event => setReferences(current => ({ ...current, [item.match_id]: event.target.value }))} />
+                <button type="button" disabled={busy === item.match_id || !(references[item.match_id] || '').trim()} onClick={() => void confirmCompleted(item)}>Confirm completed transfer</button>
+              </div>}
               <div className="line">
                 {['accepted','submission_unknown','timed_out'].includes(item.b2c_status || '') && <button type="button" disabled={busy === item.match_id || ['submitting','accepted'].includes(item.status_query_status || '')} onClick={() => void queryStatus(item)}>{busy === item.match_id ? 'Checking…' : 'Check M-Pesa status'}</button>}
                 <button type="button" disabled={busy === item.match_id || ['accepted','submitting','submission_unknown','timed_out'].includes(item.b2c_status || '')} onClick={() => void dispatch(item)}>
