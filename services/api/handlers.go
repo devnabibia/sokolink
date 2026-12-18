@@ -69,6 +69,7 @@ func (a *App) routes() http.Handler {
 		FROM orders o JOIN buyers b ON b.id = o.buyer_id ORDER BY o.created_at DESC LIMIT 200`))
 	mux.HandleFunc("POST /api/orders", a.postOrder)
 
+	mux.HandleFunc("GET /api/payments", a.listPayments)
 	mux.HandleFunc("GET /api/matches", a.listJSON(`
 		SELECT m.id::text, m.status, l.crop, m.quantity_kg, m.price_per_kg,
 		       (m.quantity_kg * m.price_per_kg)::float8 AS amount_kes,
@@ -669,6 +670,32 @@ func (a *App) warmGeoIndex(ctx context.Context) {
 }
 
 // ---------- stats (cached in Redis for a few seconds) ----------
+
+func (a *App) listPayments(w http.ResponseWriter,r *http.Request) {
+	claims:=currentClaims(r)
+	rows,err:=a.db.Query(r.Context(),`
+		SELECT p.match_id::text,p.amount_kes,p.status,p.mpesa_receipt,p.result_description,p.created_at,e.status
+		FROM payment_transactions p
+		JOIN matches m ON m.id=p.match_id
+		JOIN orders o ON o.id=m.order_id
+		JOIN buyers b ON b.id=o.buyer_id
+		LEFT JOIN escrow e ON e.match_id=m.id
+		WHERE ($2='admin' OR b.user_id=$1::uuid)
+		ORDER BY p.created_at DESC LIMIT 100`,claims.UserID,claims.Role)
+	if err!=nil{fail(w,err);return}
+	defer rows.Close()
+	out:=make([]map[string]any,0)
+	for rows.Next(){
+		var matchID,status,description,escrowStatus string
+		var receipt *string
+		var amount int64
+		var created time.Time
+		if err:=rows.Scan(&matchID,&amount,&status,&receipt,&description,&created,&escrowStatus);err!=nil{fail(w,err);return}
+		out=append(out,map[string]any{"match_id":matchID,"amount_kes":amount,"payment_status":status,"receipt":receipt,"description":description,"created_at":created,"escrow_status":escrowStatus})
+	}
+	if err:=rows.Err();err!=nil{fail(w,err);return}
+	writeJSON(w,http.StatusOK,out)
+}
 
 func (a *App) stats(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
