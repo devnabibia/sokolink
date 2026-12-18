@@ -25,7 +25,21 @@ Public endpoints:
 
 All /api/* marketplace endpoints require Authorization: Bearer <token>. Write actions are role-gated. Admin accounts cannot self-register; configure ADMIN_EMAIL, ADMIN_PHONE, and ADMIN_PASSWORD (at least 12 characters) to bootstrap the first admin on API startup. Set AUTH_SECRET to a random secret of at least 32 characters in production. Set USSD_CALLBACK_TOKEN to a separate random secret of at least 32 characters; the USSD gateway must send it as X-USSD-Token (or the token form field). Never use the local development signing key in a deployed environment.
 
-For an existing database, apply db/003_users.sql and then db/004_profile_ownership.sql before deploying this API version. The profile-ownership migration adds explicit user links to farmer, buyer and transporter profiles. Existing profiles remain unclaimed; they are never silently assigned to a new account based only on a matching phone number. SQL files in db/ are automatically applied only when a new Docker Postgres data volume is initialized; they are not an automatic migration system for an existing hosted database.
+For an existing database, apply migrations in order: db/003_users.sql, db/004_profile_ownership.sql, then db/005_daraja_payments.sql before deploying this API version. The profile-ownership migration adds explicit user links to farmer, buyer and transporter profiles. Existing profiles remain unclaimed; they are never silently assigned to a new account based only on a matching phone number. SQL files in db/ are automatically applied only when a new Docker Postgres data volume is initialized; they are not an automatic migration system for an existing hosted database.
+
+## M-Pesa Daraja sandbox setup
+
+Set these server-side environment variables on the API service (never in the React app):
+- `PAYMENTS_PROVIDER=daraja`
+- `MPESA_ENV=sandbox`
+- `MPESA_CONSUMER_KEY` and `MPESA_CONSUMER_SECRET` from your Daraja sandbox app
+- `MPESA_SHORTCODE=174379` and `MPESA_PASSKEY` from the Lipa na M-Pesa sandbox credentials
+- `MPESA_CALLBACK_TOKEN`: a separate random secret of at least 32 characters
+- `MPESA_CALLBACK_URL`: public HTTPS URL ending in `/api/payments/mpesa/callback`
+
+The callback URL must be reachable by Safaricom. The callback token is appended as a query parameter by the API. STK request acceptance is not payment confirmation: only a matching successful callback with the expected checkout ID, amount and buyer phone changes escrow to held. Callback processing is idempotent.
+
+The initial integration collects into the configured SokoLink shortcode. A marketplace serving independent merchants may require each merchant's own Daraja credentials or an approved aggregator arrangement; do not collect on behalf of third parties without Safaricom's approval. B2C payout and reversal automation are intentionally not enabled yet. Use sandbox credentials only for testing.
 
 ## Layout
 
@@ -60,7 +74,7 @@ Lifecycle: proposed → accepted (escrow held) → picked_up → delivered (escr
 ## Production blockers
 
 - Farmer, buyer and transporter profiles are linked to authenticated user IDs when first created. Profile creation cannot take over an existing unclaimed phone record. Cold-storage requests, transporter GPS updates and match accept/pickup/delivery/decline actions are checked against the linked profile. Marketplace listings and aggregate statistics remain shared across participants by design; transporter phone numbers are masked in the shared fleet list.
-- mockPayments only logs. Implement M-Pesa Daraja STK Push, B2C payouts, verified callbacks, reconciliation and reversals before accepting real money.
+- Daraja sandbox STK Push collection is implemented. The buyer receives a payment prompt when an assigned transporter accepts a match; pickup is blocked until the callback confirms the exact amount and phone. A successful callback marks escrow as held. Production collections require approved merchant credentials and a permitted shortcode. B2C payouts and automated reversals are not implemented: completed deliveries are recorded as payout_pending and cancellations/refunds as refund_pending for manual settlement. Reconcile these before real-money operations.
 - USSD callbacks require the configured shared callback token and are scoped to an active farmer account.
 - Login and registration are rate-limited by client IP. Password reset, phone/email verification and session revocation remain outstanding.
 - Quality disputes need photo evidence and a grading workflow on delivery.
