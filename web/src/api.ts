@@ -4,7 +4,7 @@ export interface SessionUser { id: string; name: string; phone: string; email: s
 export interface Settlement {
   match_id: string; status: 'payout_pending' | 'refund_pending'; kind: 'payout' | 'refund'
   amount_kes: number; recipient_name: string; recipient_phone_masked: string; crop: string; quantity_kg: number
-  b2c_status?: string; b2c_transaction_id?: string
+  b2c_status?: string; b2c_transaction_id?: string; status_query_status?: string; status_query_description?: string
 }
 interface AuthResponse { token: string; user: SessionUser; expires_in: number }
 
@@ -49,6 +49,8 @@ export const api = {
     call<{ status: string; amount_kes: number }>('/settlements/' + matchId + '/confirm', 'POST', { reference }),
   dispatchB2C: (matchId: string) =>
     call<{ status: string; attempt_id: string }>('/settlements/' + matchId + '/dispatch', 'POST'),
+  queryB2CStatus: (matchId: string) =>
+    call<{ status: string; message: string }>('/settlements/' + matchId + '/status-query', 'POST'),
   createLot: (b: unknown) => call<{ id: string }>('/lots', 'POST', b, true),
   createOrder: (b: unknown) => call<{ id: string }>('/orders', 'POST', b, true),
   createTransporter: (b: unknown) => call<{ id: string }>('/transporters', 'POST', b, true),
