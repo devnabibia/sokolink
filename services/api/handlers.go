@@ -14,7 +14,41 @@ import (
 
 func (a *App) routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
+	// Liveness is deliberately dependency-free so the platform can distinguish a
+	// running process from a process whose backing services are unavailable.
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "alive"})
+	})
+	// Readiness checks every dependency required to serve normal API traffic.
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		checks := map[string]string{}
+		status := http.StatusOK
+		if err := a.db.Ping(ctx); err != nil {
+			checks["postgres"] = "unavailable"
+			status = http.StatusServiceUnavailable
+		} else {
+			checks["postgres"] = "ok"
+		}
+		if err := a.rdb.Ping(ctx).Err(); err != nil {
+			checks["redis"] = "unavailable"
+			status = http.StatusServiceUnavailable
+		} else {
+			checks["redis"] = "ok"
+		}
+		if _, err := a.js.StreamInfo("SOKO"); err != nil {
+			checks["nats"] = "unavailable"
+			status = http.StatusServiceUnavailable
+		} else {
+			checks["nats"] = "ok"
+		}
+		result := map[string]any{"status": "ready", "checks": checks}
+		if status != http.StatusOK {
+			result["status"] = "not_ready"
+		}
+		writeJSON(w, status, result)
+	})
 
 	mux.HandleFunc("GET /api/crops", a.listJSON(`SELECT name, shelf_life_hours, ref_price_kes FROM crops ORDER BY name`))
 	mux.HandleFunc("GET /api/lots", a.listJSON(`
