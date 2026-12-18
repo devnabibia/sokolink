@@ -41,6 +41,16 @@ The callback URL must be reachable by Safaricom. The callback token is appended 
 
 The initial integration collects into the configured SokoLink shortcode. A marketplace serving independent merchants may require each merchant's own Daraja credentials or an approved aggregator arrangement; do not collect on behalf of third parties without Safaricom's approval. B2C payout and reversal automation are intentionally not enabled yet. Use sandbox credentials only for testing.
 
+## Settlement reconciliation
+
+Collected funds are never marked as paid out merely because a delivery was confirmed. In the current Daraja workflow, completed deliveries enter `payout_pending` and cancelled paid orders enter `refund_pending`.
+
+Administrators can use the authenticated settlement endpoints:
+- `GET /api/settlements` — list pending settlements (admin only). Payouts are directed to the farmer linked to the produce lot; refunds return to the buyer.
+- `POST /api/settlements/{match_id}/confirm` — record the actual M-Pesa transaction reference after the transfer/refund has been completed manually. Example body: `{"reference":"QWERTY12345"}`.
+
+The API validates the reference, locks the escrow row, prevents duplicate M-Pesa references, records the recipient and administrator in `settlement_audit`, and only then changes escrow to `released` or `refunded`. This is an audit/reconciliation workflow, **not an automated B2C transfer**. Do not confirm a settlement until the actual transfer is visible in M-Pesa. Apply `db/006_settlement_audit.sql` to existing databases before deploying this change.
+
 ## Layout
 
 | Path | Role |
