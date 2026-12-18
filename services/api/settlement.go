@@ -23,7 +23,9 @@ func (a *App) listSettlements(w http.ResponseWriter, r *http.Request) {
 		       CASE WHEN e.status='payout_pending' THEN f.name ELSE b.name END,
 		       l.crop, m.quantity_kg,
 		       COALESCE((SELECT d.status FROM b2c_disbursements d WHERE d.match_id=m.id ORDER BY d.created_at DESC LIMIT 1), ''),
-		       COALESCE((SELECT d.transaction_id FROM b2c_disbursements d WHERE d.match_id=m.id ORDER BY d.created_at DESC LIMIT 1), '')
+		       COALESCE((SELECT d.transaction_id FROM b2c_disbursements d WHERE d.match_id=m.id ORDER BY d.created_at DESC LIMIT 1), ''),
+		       COALESCE((SELECT d.status_query_status FROM b2c_disbursements d WHERE d.match_id=m.id ORDER BY d.created_at DESC LIMIT 1), ''),
+		       COALESCE((SELECT d.status_query_description FROM b2c_disbursements d WHERE d.match_id=m.id ORDER BY d.created_at DESC LIMIT 1), '')
 		FROM escrow e
 		JOIN matches m ON m.id=e.match_id
 		JOIN lots l ON l.id=m.lot_id
@@ -36,16 +38,17 @@ func (a *App) listSettlements(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	out := make([]map[string]any, 0)
 	for rows.Next() {
-		var matchID, status, kind, phone, name, crop, b2cStatus, b2cTransactionID string
+		var matchID, status, kind, phone, name, crop, b2cStatus, b2cTransactionID, queryStatus, queryDescription string
 		var amount int64
 		var quantity float64
-		if err := rows.Scan(&matchID,&status,&amount,&kind,&phone,&name,&crop,&quantity,&b2cStatus,&b2cTransactionID); err != nil { fail(w,err); return }
+		if err := rows.Scan(&matchID,&status,&amount,&kind,&phone,&name,&crop,&quantity,&b2cStatus,&b2cTransactionID,&queryStatus,&queryDescription); err != nil { fail(w,err); return }
 		masked := "••••" 
 		if len(phone) >= 4 { masked += phone[len(phone)-4:] }
 		out = append(out, map[string]any{
 			"match_id":matchID, "status":status, "kind":kind, "amount_kes":amount,
 			"recipient_name":name, "recipient_phone_masked":masked, "crop":crop,
 			"quantity_kg":quantity, "b2c_status":b2cStatus, "b2c_transaction_id":b2cTransactionID,
+			"status_query_status":queryStatus, "status_query_description":queryDescription,
 		})
 	}
 	if err := rows.Err(); err != nil { fail(w,err); return }
