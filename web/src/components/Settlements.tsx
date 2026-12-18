@@ -7,7 +7,6 @@ export function SettlementsPanel() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState('')
-  const [references, setReferences] = useState<Record<string, string>>({})
 
   async function load() {
     setLoading(true); setError('')
@@ -17,16 +16,10 @@ export function SettlementsPanel() {
   }
   useEffect(() => { void load() }, [])
 
-  async function confirm(event: FormEvent, item: Settlement) {
-    event.preventDefault()
-    const reference = (references[item.match_id] || '').trim()
-    if (!reference) return
+  async function dispatch(item: Settlement) {
     setBusy(item.match_id); setError('')
-    try {
-      await api.confirmSettlement(item.match_id, reference)
-      setReferences(current => ({ ...current, [item.match_id]: '' }))
-      await load()
-    } catch (e) { setError(e instanceof Error ? e.message : 'Settlement confirmation failed') }
+    try { await api.dispatchB2C(item.match_id); await load() }
+    catch (e) { setError(e instanceof Error ? e.message : 'B2C request failed') }
     finally { setBusy('') }
   }
 
@@ -50,12 +43,16 @@ export function SettlementsPanel() {
                 <span>{item.recipient_name} · {item.recipient_phone_masked}</span>
                 <span>{kg(item.quantity_kg)}</span>
               </div>
-              <form className="line" onSubmit={event => void confirm(event, item)}>
-                <label className="field">M-Pesa transaction reference
-                  <input required minLength={5} maxLength={20} pattern="[A-Za-z0-9]{5,20}" value={references[item.match_id] || ''} onChange={event => setReferences(current => ({ ...current, [item.match_id]: event.target.value.toUpperCase() }))} placeholder="e.g. QWERTY12345" />
-                </label>
-                <button type="submit" disabled={busy === item.match_id}>{busy === item.match_id ? 'Recording…' : 'Confirm settlement'}</button>
-              </form>
+              <div className="line sub">
+                <span>B2C status: {item.b2c_status || 'not sent'}</span>
+                {item.b2c_transaction_id && <span>Receipt: {item.b2c_transaction_id}</span>}
+              </div>
+              <div className="line">
+                <button type="button" disabled={busy === item.match_id || ['accepted','submitting','submission_unknown','timed_out'].includes(item.b2c_status || '')} onClick={() => void dispatch(item)}>
+                  {busy === item.match_id ? 'Sending…' : item.b2c_status === 'failed' || item.b2c_status === 'rejected' ? 'Retry B2C payment' : 'Send B2C payment'}
+                </button>
+                {['accepted','submitting','submission_unknown','timed_out'].includes(item.b2c_status || '') && <span className="hint">Awaiting Safaricom confirmation. Do not send again.</span>}
+              </div>
             </li>
           ))}
         </ul>
