@@ -25,7 +25,7 @@ Public endpoints:
 
 All /api/* marketplace endpoints require Authorization: Bearer <token>. Write actions are role-gated. Admin accounts cannot self-register; configure ADMIN_EMAIL, ADMIN_PHONE, and ADMIN_PASSWORD (at least 12 characters) to bootstrap the first admin on API startup. Set AUTH_SECRET to a random secret of at least 32 characters in production. Set USSD_CALLBACK_TOKEN to a separate random secret of at least 32 characters; the USSD gateway must send it as X-USSD-Token (or the token form field). Never use the local development signing key in a deployed environment.
 
-For an existing database, apply migrations in order: db/003_users.sql, db/004_profile_ownership.sql, then db/005_daraja_payments.sql before deploying this API version. The profile-ownership migration adds explicit user links to farmer, buyer and transporter profiles. Existing profiles remain unclaimed; they are never silently assigned to a new account based only on a matching phone number. SQL files in db/ are automatically applied only when a new Docker Postgres data volume is initialized; they are not an automatic migration system for an existing hosted database.
+For an existing database, apply migrations in order: db/003_users.sql, db/004_profile_ownership.sql, db/005_daraja_payments.sql, then db/006_settlement_audit.sql before deploying this API version. The profile-ownership migration adds explicit user links to farmer, buyer and transporter profiles. Existing profiles remain unclaimed; they are never silently assigned to a new account based only on a matching phone number. SQL files in db/ are automatically applied only when a new Docker Postgres data volume is initialized; they are not an automatic migration system for an existing hosted database.
 
 ## M-Pesa Daraja sandbox setup
 
@@ -49,7 +49,7 @@ Administrators can use the authenticated settlement endpoints:
 - `GET /api/settlements` — list pending settlements (admin only). Payouts are directed to the farmer linked to the produce lot; refunds return to the buyer.
 - `POST /api/settlements/{match_id}/confirm` — record the actual M-Pesa transaction reference after the transfer/refund has been completed manually. Example body: `{"reference":"QWERTY12345"}`.
 
-The API validates the reference, locks the escrow row, prevents duplicate M-Pesa references, records the recipient and administrator in `settlement_audit`, and only then changes escrow to `released` or `refunded`. This is an audit/reconciliation workflow, **not an automated B2C transfer**. Do not confirm a settlement until the actual transfer is visible in M-Pesa. Apply `db/006_settlement_audit.sql` to existing databases before deploying this change.
+The API validates the reference, locks the escrow row, prevents duplicate M-Pesa references, records the recipient and administrator in `settlement_audit`, and only then changes escrow to `released` or `refunded`. The admin-only Settlements tab in the dashboard provides this queue and confirmation form. This is an audit/reconciliation workflow, **not an automated B2C transfer**. Do not confirm a settlement until the actual transfer is visible in M-Pesa. Apply `db/006_settlement_audit.sql` to existing databases before deploying this change.
 
 ## Layout
 
