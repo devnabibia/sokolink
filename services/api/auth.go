@@ -7,7 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"github.com/jackc/pgx/v5"
+	"github.com/redis/go-redis/v9"
 	"os"
 	"strings"
 	"time"
@@ -37,7 +39,10 @@ func (a *App) authenticate(next http.Handler)http.Handler{
 		claims,ok:=a.verifyToken(strings.TrimSpace(strings.TrimPrefix(header,"Bearer ")))
 		if !ok{writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"invalid or expired token"});return}
 		var active bool
-		if err:=a.db.QueryRow(r.Context(),`SELECT active FROM users WHERE id=$1::uuid`,claims.UserID).Scan(&active);err!=nil||!active{writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"account unavailable"});return}
+		var role string
+		if err:=a.db.QueryRow(r.Context(),`SELECT active, role FROM users WHERE id=$1::uuid`,claims.UserID).Scan(&active,&role);err!=nil||!active{writeJSON(w,http.StatusUnauthorized,map[string]string{"error":"account unavailable"});return}
+		// The database is authoritative: role changes take effect immediately.
+		claims.Role=role
 		next.ServeHTTP(w,r.WithContext(context.WithValue(r.Context(),authContextKey{},claims)))
 	})
 }
@@ -62,9 +67,24 @@ func authorize(next http.Handler)http.Handler{
 }
 func (a *App) secureRoutes()http.Handler{
 	inner:=a.routes();mux:=http.NewServeMux()
-	mux.HandleFunc("POST /api/auth/register",a.register);mux.HandleFunc("POST /api/auth/login",a.login)
+	mux.Handle("POST /api/auth/register",authRateLimit(a.rdb,"register",5,time.Hour,http.HandlerFunc(a.register)))
+	mux.Handle("POST /api/auth/login",authRateLimit(a.rdb,"login",10,15*time.Minute,http.HandlerFunc(a.login)))
 	mux.Handle("/api/",a.authenticate(authorize(inner)));mux.Handle("/healthz",inner);mux.Handle("/readyz",inner);mux.Handle("/ussd",inner)
 	return cors(mux)
+}
+
+// authRateLimit limits attempts by the direct client address. Forwarded headers
+// are not trusted here because clients can spoof them without a proxy allow-list.
+func authRateLimit(rdb *redis.Client, action string, limit int64, window time.Duration, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+		ctx,cancel:=context.WithTimeout(r.Context(),2*time.Second);defer cancel()
+		key:="auth:rate:"+action+":"+r.RemoteAddr
+		count,err:=rdb.Incr(ctx,key).Result()
+		if err!=nil{writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"authentication temporarily unavailable"});return}
+		if count==1{if err:=rdb.Expire(ctx,key,window).Err();err!=nil{writeJSON(w,http.StatusServiceUnavailable,map[string]string{"error":"authentication temporarily unavailable"});return}}
+		if count>limit{w.Header().Set("Retry-After",strconv.Itoa(int(window.Seconds())));writeJSON(w,http.StatusTooManyRequests,map[string]string{"error":"too many authentication attempts; try again later"});return}
+		next.ServeHTTP(w,r)
+	})
 }
 func (a *App) register(w http.ResponseWriter,r *http.Request){
 	var in struct{Name string `json:"name"`;Phone string `json:"phone"`;Email string `json:"email"`;Password string `json:"password"`;Role string `json:"role"`}
