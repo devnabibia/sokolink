@@ -99,3 +99,17 @@ func TestExtractB2CStatusEvidenceRejectsFractionalAmount(t *testing.T) {
 		t.Fatalf("fractional amount was not rejected: %q %q %d", status, receipt, amount)
 	}
 }
+
+func TestB2CResultCanSettle(t *testing.T) {
+	tests := []struct { status string; want bool }{
+		{"submitting", true}, {"accepted", true}, {"submission_unknown", true}, {"timed_out", true},
+		{"rejected", false}, {"success", false}, {"failed", false}, {"", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.status, func(t *testing.T) {
+			if got := b2cResultCanSettle(tt.status); got != tt.want {
+				t.Fatalf("b2cResultCanSettle(%q) = %v, want %v", tt.status, got, tt.want)
+			}
+		})
+	}
+}
