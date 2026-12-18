@@ -32,3 +32,32 @@ func TestFindOriginator(t *testing.T) {
 	payload := map[string]any{"Result": map[string]any{"OriginatorConversationID":"ABC123"}}
 	if got := findOriginator(payload); got != "ABC123" { t.Fatalf("got %q", got) }
 }
+
+func TestExtractB2CStatusEvidence(t *testing.T) {
+	payload := map[string]any{"Result": map[string]any{
+		"ResultCode": float64(0),
+		"ResultParameters": map[string]any{"ResultParameter": []any{
+			map[string]any{"Key":"TransactionStatus","Value":"Completed"},
+			map[string]any{"Key":"ReceiptNo","Value":"QAB12CD34"},
+			map[string]any{"Key":"Amount","Value":float64(1250)},
+		}},
+	}}
+	status, receipt, amount := extractB2CStatusEvidence(payload)
+	if status != "Completed" || receipt != "QAB12CD34" || amount != 1250 {
+		t.Fatalf("unexpected status evidence: %q %q %d", status, receipt, amount)
+	}
+}
+
+func TestExtractB2CStatusEvidenceRejectsNonzeroResult(t *testing.T) {
+	payload := map[string]any{"Result": map[string]any{
+		"ResultCode": float64(1),
+		"ResultParameters": map[string]any{"ResultParameter": []any{
+			map[string]any{"Key":"TransactionStatus","Value":"Completed"},
+			map[string]any{"Key":"ReceiptNo","Value":"QAB12CD34"},
+		}},
+	}}
+	status, receipt, amount := extractB2CStatusEvidence(payload)
+	if status != "" || receipt != "" || amount != 0 {
+		t.Fatalf("accepted evidence from failed query: %q %q %d", status, receipt, amount)
+	}
+}
