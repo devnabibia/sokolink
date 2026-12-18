@@ -59,10 +59,10 @@ Lifecycle: proposed → accepted (escrow held) → picked_up → delivered (escr
 
 ## Production blockers
 
-- Farmer, buyer and transporter profiles are linked to authenticated user IDs when first created. Profile creation cannot take over an existing unclaimed phone record. Cold-storage requests, transporter GPS updates and match accept/pickup/delivery/decline actions are checked against the linked profile. Marketplace listings and aggregate statistics remain shared across participants by design; transporter phone numbers are not exposed in the public fleet list.
+- Farmer, buyer and transporter profiles are linked to authenticated user IDs when first created. Profile creation cannot take over an existing unclaimed phone record. Cold-storage requests, transporter GPS updates and match accept/pickup/delivery/decline actions are checked against the linked profile. Marketplace listings and aggregate statistics remain shared across participants by design; transporter phone numbers are masked in the shared fleet list.
 - mockPayments only logs. Implement M-Pesa Daraja STK Push, B2C payouts, verified callbacks, reconciliation and reversals before accepting real money.
 - USSD callbacks need gateway signature/secret verification and abuse protection.
-- Add login/register rate limits, password reset, phone/email verification and session revocation.
+- Login and registration are rate-limited by client IP. Password reset, phone/email verification and session revocation remain outstanding.
 - Quality disputes need photo evidence and a grading workflow on delivery.
 - Matching uses straight-line distance and a fixed speed; use road routing and weather-aware risk for operational accuracy.
 - Dashboard polls every 4 s; move to SSE or WebSockets when needed.
