@@ -96,7 +96,7 @@ func (a *App) confirmSettlement(w http.ResponseWriter, r *http.Request) {
 		r.PathValue("id"),nextStatus,status); err != nil { fail(w,err); return }
 	event := "payment.released"
 	if kind == "refund" { event = "payment.refunded" }
-	if err = emit(ctx,tx,event,map[string]any{"match_id":r.PathValue("id"),"amount_kes":amount,"reference":in.Reference,"recipient_phone":recipient}); err != nil { fail(w,err); return }
+	if err = emit(ctx,tx,event,map[string]any{"match_id":r.PathValue("id"),"amount_kes":amount,"reference":in.Reference}); err != nil { fail(w,err); return }
 	if err = tx.Commit(ctx); err != nil { fail(w,err); return }
 	writeJSON(w,http.StatusOK,map[string]any{"status":nextStatus,"kind":kind,"amount_kes":amount,"recipient_phone":recipient,"reference":in.Reference,"settled_at":time.Now().UTC()})
 }
