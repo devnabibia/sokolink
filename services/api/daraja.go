@@ -67,7 +67,7 @@ func (d *darajaPayments) accessToken(ctx context.Context)(string,error) {
 func normalizeKEPhone(phone string)(string,error){
 	p:=strings.TrimSpace(phone);p=strings.NewReplacer("+","","-",""," ","","(","",")","").Replace(p)
 	if strings.HasPrefix(p,"0"){p="254"+p[1:]} else if strings.HasPrefix(p,"7")||strings.HasPrefix(p,"1"){p="254"+p}
-	if len(p)!=12 || !strings.HasPrefix(p,"254") {return "",errors.New("buyer phone must be a Kenyan mobile number")}
+	if len(p)!=12 || (!strings.HasPrefix(p,"2547") && !strings.HasPrefix(p,"2541")) {return "",errors.New("buyer phone must be a Kenyan mobile number")}
 	for _,r:=range p {if r<'0'||r>'9'{return "",errors.New("buyer phone must contain digits only")}}
 	return p,nil
 }
