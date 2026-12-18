@@ -181,6 +181,12 @@ pub fn plan(
             let Some((i, score, dist, eta, price)) = best else { break };
             let qty = lot.remaining_kg.min(orders[i].remaining_kg);
             let (transporter_id, qty) = assign(&mut free, lot.lat, lot.lng, qty);
+            // Do not create phantom matches when the available fleet is exhausted.
+            // A partial load may be assigned to the largest truck; the remainder
+            // waits for a later matcher cycle when another vehicle becomes free.
+            if transporter_id.is_none() {
+                break;
+            }
 
             lot.remaining_kg -= qty;
             orders[i].remaining_kg -= qty;
@@ -294,6 +300,14 @@ mod tests {
         let out = plan(now, &[l], &[o], &[truck(1000.0)]);
         assert_eq!(out.len(), 1);
         assert!((out[0].quantity_kg - 1000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn does_not_create_unassigned_matches_when_fleet_is_empty() {
+        let now = Utc::now();
+        let l = lot("Tomatoes", 500.0, 40.0, now);
+        let o = order("Tomatoes", 500.0, now);
+        assert!(plan(now, &[l], &[o], &[]).is_empty());
     }
 
     #[test]

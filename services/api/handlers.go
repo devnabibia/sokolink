@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -14,7 +15,41 @@ import (
 
 func (a *App) routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
+	// Liveness is deliberately dependency-free so the platform can distinguish a
+	// running process from a process whose backing services are unavailable.
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "alive"})
+	})
+	// Readiness checks every dependency required to serve normal API traffic.
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		checks := map[string]string{}
+		status := http.StatusOK
+		if err := a.db.Ping(ctx); err != nil {
+			checks["postgres"] = "unavailable"
+			status = http.StatusServiceUnavailable
+		} else {
+			checks["postgres"] = "ok"
+		}
+		if err := a.rdb.Ping(ctx).Err(); err != nil {
+			checks["redis"] = "unavailable"
+			status = http.StatusServiceUnavailable
+		} else {
+			checks["redis"] = "ok"
+		}
+		if _, err := a.js.StreamInfo("SOKO"); err != nil {
+			checks["nats"] = "unavailable"
+			status = http.StatusServiceUnavailable
+		} else {
+			checks["nats"] = "ok"
+		}
+		result := map[string]any{"status": "ready", "checks": checks}
+		if status != http.StatusOK {
+			result["status"] = "not_ready"
+		}
+		writeJSON(w, status, result)
+	})
 
 	mux.HandleFunc("GET /api/crops", a.listJSON(`SELECT name, shelf_life_hours, ref_price_kes FROM crops ORDER BY name`))
 	mux.HandleFunc("GET /api/lots", a.listJSON(`
@@ -34,6 +69,11 @@ func (a *App) routes() http.Handler {
 		FROM orders o JOIN buyers b ON b.id = o.buyer_id ORDER BY o.created_at DESC LIMIT 200`))
 	mux.HandleFunc("POST /api/orders", a.postOrder)
 
+	mux.HandleFunc("GET /api/payments", a.listPayments)
+	mux.HandleFunc("GET /api/settlements", a.listSettlements)
+	mux.HandleFunc("POST /api/settlements/{id}/confirm", a.confirmSettlement)
+	mux.HandleFunc("POST /api/settlements/{id}/dispatch", a.dispatchB2C)
+	mux.HandleFunc("POST /api/settlements/{id}/status-query", a.requestB2CStatus)
 	mux.HandleFunc("GET /api/matches", a.listJSON(`
 		SELECT m.id::text, m.status, l.crop, m.quantity_kg, m.price_per_kg,
 		       (m.quantity_kg * m.price_per_kg)::float8 AS amount_kes,
@@ -51,7 +91,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("POST /api/matches/{id}/decline", a.declineMatch)
 
 	mux.HandleFunc("GET /api/transporters", a.listJSON(`
-		SELECT id::text, name, phone, vehicle, capacity_kg, available, lat, lng FROM transporters ORDER BY name`))
+		SELECT id::text, name, concat('••••', right(phone, 4)) AS phone, vehicle, capacity_kg, available, lat, lng FROM transporters ORDER BY name`))
 	mux.HandleFunc("POST /api/transporters", a.postTransporter)
 	mux.HandleFunc("POST /api/transporters/{id}/location", a.postLocation)
 	mux.HandleFunc("GET /api/transporters/nearby", a.nearbyTransporters)
@@ -82,7 +122,7 @@ type LotInput struct {
 	HarvestedAt *time.Time `json:"harvested_at"`
 }
 
-func (a *App) createLot(ctx context.Context, in LotInput) (string, error) {
+func (a *App) createLot(ctx context.Context, userID string, in LotInput) (string, error) {
 	if in.FarmerPhone == "" || in.Crop == "" || in.QuantityKg <= 0 {
 		return "", badInput("farmer_phone, crop and a positive quantity_kg are required")
 	}
@@ -115,9 +155,11 @@ func (a *App) createLot(ctx context.Context, in LotInput) (string, error) {
 	}
 	var farmerID string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO farmers(name, phone, lat, lng) VALUES ($1, $2, $3, $4)
+		INSERT INTO farmers(name, phone, lat, lng, user_id) VALUES ($1, $2, $3, $4, $5::uuid)
 		ON CONFLICT (phone) DO UPDATE SET name = EXCLUDED.name, lat = EXCLUDED.lat, lng = EXCLUDED.lng
-		RETURNING id::text`, in.FarmerName, in.FarmerPhone, in.Lat, in.Lng).Scan(&farmerID); err != nil {
+		WHERE farmers.user_id = EXCLUDED.user_id
+		RETURNING id::text`, in.FarmerName, in.FarmerPhone, in.Lat, in.Lng, userID).Scan(&farmerID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) { return "", badInput("that farmer phone is already linked to another or unverified profile") }
 		return "", err
 	}
 	expires := harvested.Add(time.Duration(shelf * float64(time.Hour)))
@@ -142,7 +184,7 @@ func (a *App) postLot(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	id, err := a.createLot(r.Context(), in)
+	id, err := a.createLot(r.Context(), currentClaims(r).UserID, in)
 	if err != nil {
 		fail(w, err)
 		return
@@ -164,8 +206,9 @@ func (a *App) storeLot(w http.ResponseWriter, r *http.Request) {
 	var crop string
 	var kg, lat, lng float64
 	err = tx.QueryRow(ctx, `SELECT crop, remaining_kg, lat, lng FROM lots
-		WHERE id = $1::uuid AND status = 'open' AND stored_in IS NULL AND remaining_kg > 0 FOR UPDATE`,
-		r.PathValue("id")).Scan(&crop, &kg, &lat, &lng)
+		WHERE id = $1::uuid AND status = 'open' AND stored_in IS NULL AND remaining_kg > 0
+		  AND farmer_id = (SELECT id FROM farmers WHERE user_id = $2::uuid) FOR UPDATE`,
+		r.PathValue("id"), currentClaims(r).UserID).Scan(&crop, &kg, &lat, &lng)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			conflict(w, "lot is not open, is already in storage, or has nothing left to store")
@@ -232,6 +275,17 @@ func (a *App) postOrder(w http.ResponseWriter, r *http.Request) {
 		fail(w, badInput("buyer_phone, crop, quantity_kg and max_price_per_kg are required"))
 		return
 	}
+	var registeredPhone string
+	if err := a.db.QueryRow(r.Context(), `SELECT phone FROM users WHERE id=$1::uuid`, currentClaims(r).UserID).Scan(&registeredPhone); err != nil {
+		fail(w, err); return
+	}
+	accountPhone, phoneErr := normalizeKEPhone(registeredPhone)
+	requestPhone, requestErr := normalizeKEPhone(in.BuyerPhone)
+	if phoneErr != nil || requestErr != nil || accountPhone != requestPhone {
+		fail(w, badInput("the buyer phone used for M-Pesa must match the phone on the signed-in account"))
+		return
+	}
+	in.BuyerPhone = accountPhone
 	if in.MinGrade == "" {
 		in.MinGrade = "B"
 	}
@@ -260,9 +314,11 @@ func (a *App) postOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	var buyerID, orderID string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO buyers(name, phone, lat, lng) VALUES ($1, $2, $3, $4)
+		INSERT INTO buyers(name, phone, lat, lng, user_id) VALUES ($1, $2, $3, $4, $5::uuid)
 		ON CONFLICT (phone) DO UPDATE SET name = EXCLUDED.name, lat = EXCLUDED.lat, lng = EXCLUDED.lng
-		RETURNING id::text`, in.BuyerName, in.BuyerPhone, in.Lat, in.Lng).Scan(&buyerID); err != nil {
+		WHERE buyers.user_id = EXCLUDED.user_id
+		RETURNING id::text`, in.BuyerName, in.BuyerPhone, in.Lat, in.Lng, currentClaims(r).UserID).Scan(&buyerID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) { fail(w, badInput("that buyer phone is already linked to another or unverified profile")); return }
 		fail(w, err)
 		return
 	}
@@ -302,7 +358,8 @@ func (a *App) acceptMatch(w http.ResponseWriter, r *http.Request) {
 	var qty, price float64
 	err = tx.QueryRow(ctx, `UPDATE matches SET status = 'accepted', updated_at = now()
 		WHERE id = $1::uuid AND status = 'proposed' AND transporter_id IS NOT NULL
-		RETURNING quantity_kg, price_per_kg`, id).Scan(&qty, &price)
+		  AND ($3 = 'admin' OR transporter_id = (SELECT id FROM transporters WHERE user_id = $2::uuid))
+		RETURNING quantity_kg, price_per_kg`, id, currentClaims(r).UserID, currentClaims(r).Role).Scan(&qty, &price)
 	if errors.Is(err, pgx.ErrNoRows) {
 		conflict(w, "match is not awaiting acceptance, or no vehicle is assigned yet")
 		return
@@ -311,12 +368,15 @@ func (a *App) acceptMatch(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	amount := qty * price
+	amount := math.Round(qty * price)
 	if err := a.pay.Hold(ctx, id, amount); err != nil {
 		fail(w, err)
 		return
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO escrow(match_id, amount_kes, status) VALUES ($1::uuid, $2, 'held')`, id, amount); err != nil {
+	escrowStatus := "held"
+	paymentEvent := "payment.held"
+	if _, ok := a.pay.(*darajaPayments); ok { escrowStatus = "pending"; paymentEvent = "payment.prompted" }
+	if _, err := tx.Exec(ctx, `INSERT INTO escrow(match_id, amount_kes, status) VALUES ($1::uuid, $2, $3)`, id, amount, escrowStatus); err != nil {
 		fail(w, err)
 		return
 	}
@@ -324,7 +384,7 @@ func (a *App) acceptMatch(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if err := emit(ctx, tx, "payment.held", map[string]any{"match_id": id, "amount_kes": amount}); err != nil {
+	if err := emit(ctx, tx, paymentEvent, map[string]any{"match_id": id, "amount_kes": amount}); err != nil {
 		fail(w, err)
 		return
 	}
@@ -332,7 +392,9 @@ func (a *App) acceptMatch(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "accepted", "escrow_kes": amount})
+	responseStatus := "accepted"
+	if escrowStatus == "pending" { responseStatus = "awaiting_payment" }
+	writeJSON(w, http.StatusOK, map[string]any{"status": responseStatus, "escrow_kes": amount})
 }
 
 func (a *App) pickupMatch(w http.ResponseWriter, r *http.Request) {
@@ -346,8 +408,13 @@ func (a *App) pickupMatch(w http.ResponseWriter, r *http.Request) {
 
 	var lotID string
 	var qty float64
+	var escrowReady bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM escrow WHERE match_id=$1::uuid AND status='held')`, id).Scan(&escrowReady); err != nil { fail(w, err); return }
+	if !escrowReady { conflict(w, "buyer payment has not been confirmed by M-Pesa yet"); return }
 	err = tx.QueryRow(ctx, `UPDATE matches SET status = 'picked_up', updated_at = now()
-		WHERE id = $1::uuid AND status = 'accepted' RETURNING lot_id::text, quantity_kg`, id).Scan(&lotID, &qty)
+		WHERE id = $1::uuid AND status = 'accepted'
+		  AND ($3 = 'admin' OR transporter_id = (SELECT id FROM transporters WHERE user_id = $2::uuid))
+		RETURNING lot_id::text, quantity_kg`, id, currentClaims(r).UserID, currentClaims(r).Role).Scan(&lotID, &qty)
 	if errors.Is(err, pgx.ErrNoRows) {
 		conflict(w, "match must be accepted before pickup")
 		return
@@ -383,9 +450,10 @@ func (a *App) deliverMatch(w http.ResponseWriter, r *http.Request) {
 
 	var lotID, orderID, transporterID string
 	var qty float64
-	err = tx.QueryRow(ctx, `UPDATE matches SET status = 'delivered', updated_at = now()
-		WHERE id = $1::uuid AND status = 'picked_up'
-		RETURNING lot_id::text, order_id::text, COALESCE(transporter_id::text, ''), quantity_kg`, id).
+	err = tx.QueryRow(ctx, `UPDATE matches m SET status = 'delivered', updated_at = now()
+		FROM orders o WHERE m.id = $1::uuid AND m.order_id = o.id AND m.status = 'picked_up'
+		  AND ($3 = 'admin' OR o.buyer_id = (SELECT id FROM buyers WHERE user_id = $2::uuid))
+		RETURNING m.lot_id::text, m.order_id::text, COALESCE(m.transporter_id::text, ''), m.quantity_kg`, id, currentClaims(r).UserID, currentClaims(r).Role).
 		Scan(&lotID, &orderID, &transporterID, &qty)
 	if errors.Is(err, pgx.ErrNoRows) {
 		conflict(w, "match must be picked up before delivery")
@@ -396,15 +464,14 @@ func (a *App) deliverMatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var amount float64
-	if err := tx.QueryRow(ctx, `UPDATE escrow SET status = 'released', settled_at = now()
-		WHERE match_id = $1::uuid AND status = 'held' RETURNING amount_kes`, id).Scan(&amount); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT amount_kes FROM escrow WHERE match_id=$1::uuid AND status='held' FOR UPDATE`, id).Scan(&amount); err != nil {
 		fail(w, err)
 		return
 	}
-	if err := a.pay.Release(ctx, id, amount); err != nil {
-		fail(w, err)
-		return
-	}
+	escrowStatus := "released"
+	payoutErr := a.pay.Release(ctx, id, amount)
+	if errors.Is(payoutErr, ErrPayoutPending) { escrowStatus = "payout_pending" } else if payoutErr != nil { fail(w, payoutErr); return }
+	if _, err := tx.Exec(ctx, `UPDATE escrow SET status=$2, settled_at=now() WHERE match_id=$1::uuid AND status='held'`, id, escrowStatus); err != nil { fail(w, err); return }
 	stmts := []struct {
 		sql  string
 		args []any
@@ -427,7 +494,9 @@ func (a *App) deliverMatch(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if err := emit(ctx, tx, "payment.released", map[string]any{"match_id": id, "amount_kes": amount}); err != nil {
+	paymentEvent := "payment.released"
+	if escrowStatus == "payout_pending" { paymentEvent = "payment.payout_pending" }
+	if err := emit(ctx, tx, paymentEvent, map[string]any{"match_id": id, "amount_kes": amount}); err != nil {
 		fail(w, err)
 		return
 	}
@@ -435,7 +504,7 @@ func (a *App) deliverMatch(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "delivered", "released_kes": amount})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "delivered", "payout_status": escrowStatus, "amount_kes": amount})
 }
 
 // declineMatch compensates: quantities return to the lot and order, escrow is refunded, vehicle freed.
@@ -450,9 +519,12 @@ func (a *App) declineMatch(w http.ResponseWriter, r *http.Request) {
 
 	var lotID, orderID, transporterID string
 	var qty float64
-	err = tx.QueryRow(ctx, `UPDATE matches SET status = 'cancelled', updated_at = now()
-		WHERE id = $1::uuid AND status IN ('proposed','accepted')
-		RETURNING lot_id::text, order_id::text, COALESCE(transporter_id::text, ''), quantity_kg`, id).
+	err = tx.QueryRow(ctx, `UPDATE matches m SET status = 'cancelled', updated_at = now()
+		FROM lots l, orders o WHERE m.id = $1::uuid AND m.lot_id = l.id AND m.order_id = o.id
+		  AND m.status IN ('proposed','accepted')
+		  AND ($3 = 'admin' OR o.buyer_id = (SELECT id FROM buyers WHERE user_id = $2::uuid)
+		       OR m.transporter_id = (SELECT id FROM transporters WHERE user_id = $2::uuid))
+		RETURNING m.lot_id::text, m.order_id::text, COALESCE(m.transporter_id::text, ''), m.quantity_kg`, id, currentClaims(r).UserID, currentClaims(r).Role).
 		Scan(&lotID, &orderID, &transporterID, &qty)
 	if errors.Is(err, pgx.ErrNoRows) {
 		conflict(w, "only proposed or accepted matches can be declined")
@@ -463,18 +535,16 @@ func (a *App) declineMatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var refund float64
-	err = tx.QueryRow(ctx, `UPDATE escrow SET status = 'refunded', settled_at = now()
-		WHERE match_id = $1::uuid AND status = 'held' RETURNING amount_kes`, id).Scan(&refund)
+	err = tx.QueryRow(ctx, `SELECT amount_kes FROM escrow WHERE match_id=$1::uuid AND status='held' FOR UPDATE`, id).Scan(&refund)
 	if err == nil {
-		if err := a.pay.Refund(ctx, id, refund); err != nil {
-			fail(w, err)
-			return
-		}
-		emit(ctx, tx, "payment.refunded", map[string]any{"match_id": id, "amount_kes": refund})
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		fail(w, err)
-		return
-	}
+		refundStatus := "refunded"
+		refundErr := a.pay.Refund(ctx, id, refund)
+		if errors.Is(refundErr, ErrPayoutPending) { refundStatus = "refund_pending" } else if refundErr != nil { fail(w, refundErr); return }
+		if _, err := tx.Exec(ctx, `UPDATE escrow SET status=$2, settled_at=now() WHERE match_id=$1::uuid AND status='held'`, id, refundStatus); err != nil { fail(w, err); return }
+		event := "payment.refunded"; if refundStatus == "refund_pending" { event = "payment.refund_pending" }
+		if err := emit(ctx, tx, event, map[string]any{"match_id": id, "amount_kes": refund}); err != nil { fail(w, err); return }
+	} else if !errors.Is(err, pgx.ErrNoRows) { fail(w, err); return }
+	if _, err := tx.Exec(ctx, `UPDATE escrow SET status='cancelled' WHERE match_id=$1::uuid AND status='pending'`, id); err != nil { fail(w, err); return }
 	for _, q := range []struct {
 		sql  string
 		args []any
@@ -529,11 +599,13 @@ func (a *App) postTransporter(w http.ResponseWriter, r *http.Request) {
 	}
 	var id string
 	err := a.db.QueryRow(r.Context(), `
-		INSERT INTO transporters(name, phone, vehicle, capacity_kg, lat, lng) VALUES ($1,$2,$3,$4,$5,$6)
+		INSERT INTO transporters(name, phone, vehicle, capacity_kg, lat, lng, user_id) VALUES ($1,$2,$3,$4,$5,$6,$7::uuid)
 		ON CONFLICT (phone) DO UPDATE SET name = EXCLUDED.name, vehicle = EXCLUDED.vehicle,
 		  capacity_kg = EXCLUDED.capacity_kg, lat = EXCLUDED.lat, lng = EXCLUDED.lng
-		RETURNING id::text`, in.Name, in.Phone, in.Vehicle, in.CapacityKg, in.Lat, in.Lng).Scan(&id)
+		WHERE transporters.user_id = EXCLUDED.user_id
+		RETURNING id::text`, in.Name, in.Phone, in.Vehicle, in.CapacityKg, in.Lat, in.Lng, currentClaims(r).UserID).Scan(&id)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) { conflict(w, "that transporter phone is already linked to another or unverified profile"); return }
 		fail(w, err)
 		return
 	}
@@ -551,8 +623,9 @@ func (a *App) postLocation(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	tag, err := a.db.Exec(r.Context(), `UPDATE transporters SET lat = $2, lng = $3 WHERE id = $1::uuid`,
-		r.PathValue("id"), in.Lat, in.Lng)
+	tag, err := a.db.Exec(r.Context(), `UPDATE transporters SET lat = $2, lng = $3 WHERE id = $1::uuid
+		AND ($4 = 'admin' OR user_id = $5::uuid)`,
+		r.PathValue("id"), in.Lat, in.Lng, currentClaims(r).Role, currentClaims(r).UserID)
 	if err != nil {
 		fail(w, err)
 		return
@@ -612,6 +685,32 @@ func (a *App) warmGeoIndex(ctx context.Context) {
 }
 
 // ---------- stats (cached in Redis for a few seconds) ----------
+
+func (a *App) listPayments(w http.ResponseWriter,r *http.Request) {
+	claims:=currentClaims(r)
+	rows,err:=a.db.Query(r.Context(),`
+		SELECT p.match_id::text,p.amount_kes,p.status,p.mpesa_receipt,p.result_description,p.created_at,e.status
+		FROM payment_transactions p
+		JOIN matches m ON m.id=p.match_id
+		JOIN orders o ON o.id=m.order_id
+		JOIN buyers b ON b.id=o.buyer_id
+		LEFT JOIN escrow e ON e.match_id=m.id
+		WHERE ($2='admin' OR b.user_id=$1::uuid)
+		ORDER BY p.created_at DESC LIMIT 100`,claims.UserID,claims.Role)
+	if err!=nil{fail(w,err);return}
+	defer rows.Close()
+	out:=make([]map[string]any,0)
+	for rows.Next(){
+		var matchID,status string
+		var description,escrowStatus,receipt *string
+		var amount int64
+		var created time.Time
+		if err:=rows.Scan(&matchID,&amount,&status,&receipt,&description,&created,&escrowStatus);err!=nil{fail(w,err);return}
+		out=append(out,map[string]any{"match_id":matchID,"amount_kes":amount,"payment_status":status,"receipt":receipt,"description":description,"created_at":created,"escrow_status":escrowStatus})
+	}
+	if err:=rows.Err();err!=nil{fail(w,err);return}
+	writeJSON(w,http.StatusOK,out)
+}
 
 func (a *App) stats(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
