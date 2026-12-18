@@ -4,60 +4,66 @@ Agricultural logistics that treats spoilage as the objective: every lot has a sh
 
 ## Run it
 
-```
+```sh
 docker compose up --build
 ```
 
 Dashboard: http://localhost:3000 · API: http://localhost:8080 · NATS monitor: http://localhost:8222
 
-The database seeds with 4 lots, 4 orders, 4 vehicles, 3 warehouses and 3 buyers around western Kenya, so the matcher has work on first start. Give it up to 20 seconds, then open the Board.
+The database seeds sample produce, demand, vehicles and warehouses around western Kenya. On first start, PostgreSQL runs the numbered SQL files in db/, including the user-account migration.
 
-For local development without Docker for the app services: start `postgres redis nats` from the compose file, then `go run .` in `services/api`, `cargo run` in `services/matcher`, and `npm install && npm run dev` in `web`.
+For local development without Docker for the app services: start postgres, redis and nats from compose, then run go run . in services/api, cargo run in services/matcher, and npm install && npm run dev in web.
+
+## Accounts and API authentication
+
+The dashboard supports farmer, buyer and transporter registration. Passwords are hashed with bcrypt. Successful registration/login returns a signed bearer token that expires after 24 hours; the web app keeps it in session storage and sends it on API requests.
+
+Public endpoints:
+- POST /api/auth/register — name, phone, optional email, password (minimum 10 characters), and role (farmer, buyer or transporter).
+- POST /api/auth/login — identifier (phone or email) and password.
+- GET /healthz and GET /readyz.
+
+All /api/* marketplace endpoints require Authorization: Bearer <token>. Write actions are role-gated. Admin accounts cannot self-register; configure ADMIN_EMAIL, ADMIN_PHONE, and ADMIN_PASSWORD (at least 12 characters) to bootstrap the first admin on API startup. Set AUTH_SECRET to a random secret of at least 32 characters in production. Never use the local development signing key in a deployed environment.
+
+For an existing database, apply db/002_users.sql before deploying this API version. SQL files in db/ are automatically applied only when a new Docker Postgres data volume is initialized; they are not an automatic migration system for an existing hosted database.
 
 ## Layout
 
 | Path | Role |
 |---|---|
-| `services/api` (Go) | REST + USSD channels, lots, orders, match lifecycle, escrow, cold storage, outbox relay to NATS, Redis geo-index and idempotency |
-| `services/matcher` (Rust) | Rolling-batch matching, vehicle dispatch, spoilage-risk scoring, stale-proposal expiry. Pure logic in `engine.rs` with unit tests |
-| `web` (React + TypeScript) | Dispatch board, forms for produce and demand, fleet and storage |
-| `db` | Postgres schema and seed data |
+| services/api (Go) | REST + USSD, authentication, lots, orders, match lifecycle, escrow, cold storage, outbox relay, Redis geo-index and idempotency |
+| services/matcher (Rust) | Rolling-batch matching, vehicle dispatch, spoilage-risk scoring and stale-proposal expiry |
+| web (React + TypeScript) | Sign-in, registration, dispatch board, produce/demand forms, fleet and storage |
+| db | Postgres schema, seed data and numbered SQL migrations |
 
 ## How the pieces talk
 
-- Postgres is the source of truth. Every state change writes an event to the `outbox` table in the same transaction.
-- The Go relay publishes outbox rows to NATS JetStream (stream `SOKO`, deduplicated by message id). A durable consumer appends them to `events`, which feeds the dashboard activity feed.
-- The Rust matcher runs one transaction per batch (default every 20 s): spoil expired lots, score risk, expire stale proposals, match, dispatch. `FOR UPDATE SKIP LOCKED` keeps it from fighting the API.
-- Redis holds the transporter geo-index (`GEOADD`/`GEOSEARCH`), the 3 s stats cache, idempotency replays and USSD retry markers.
+- Postgres is the source of truth. State changes write events to the outbox in the same transaction.
+- The Go relay publishes outbox rows to NATS JetStream. A durable consumer appends them to events for the dashboard activity feed.
+- The Rust matcher runs a transaction per batch: spoil expired lots, score risk, expire stale proposals, match and dispatch. FOR UPDATE SKIP LOCKED avoids conflicts with the API.
+- Redis holds the transporter geo-index, stats cache, idempotency replays and USSD retry markers.
 
-Lifecycle: `proposed → accepted (escrow held) → picked_up → delivered (escrow released)`. Declining or letting a proposal go stale returns the quantities to the pool and frees the vehicle.
+Lifecycle: proposed → accepted (escrow held) → picked_up → delivered (escrow released). Declining or letting a proposal go stale returns quantities to the pool and frees the vehicle.
 
 ## API
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/lots`, `/api/orders`, `/api/matches`, `/api/transporters`, `/api/warehouses`, `/api/events`, `/api/stats`, `/api/crops` | Reads |
-| POST | `/api/lots` | List produce (upserts the farmer by phone) |
-| POST | `/api/orders` | Post demand (upserts the buyer by phone) |
-| POST | `/api/lots/{id}/store` | Reserve nearest cold room; stretches remaining shelf life 2.5x |
-| POST | `/api/matches/{id}/accept` `pickup` `deliver` `decline` | Lifecycle transitions |
-| POST | `/api/transporters`, `/api/transporters/{id}/location` | Register a vehicle, send a GPS ping |
-| GET | `/api/transporters/nearby?lat=&lng=&radius_km=` | Redis geo search |
-| POST | `/ussd` | Africa's Talking style callback (`sessionId`, `phoneNumber`, `text`) |
+| GET | /api/lots, /api/orders, /api/matches, /api/transporters, /api/warehouses, /api/events, /api/stats, /api/crops | Authenticated reads |
+| POST | /api/lots | Farmer lists produce |
+| POST | /api/orders | Buyer posts demand |
+| POST | /api/lots/{id}/store | Reserve nearest cold room |
+| POST | /api/matches/{id}/accept, pickup, deliver, decline | Match lifecycle |
+| POST | /api/transporters, /api/transporters/{id}/location | Transporter profile and GPS ping |
+| POST | /ussd | Africa's Talking-style callback |
 
-Send an `Idempotency-Key` header on POSTs that create things; a repeat returns the stored response.
+## Production blockers
 
-Try USSD without a gateway:
-
-```
-curl -d "sessionId=s1&phoneNumber=%2B254700000009&text=1*1*300*1*1" localhost:8080/ussd
-```
-
-## Known gaps before production
-
-- No authentication or roles yet. Add token auth at the gateway and scope each endpoint by role.
-- `mockPayments` only logs. Implement the `Payments` interface against M-Pesa Daraja (STK push, B2C, reversals) with callback handling.
+- Action-level role checks are implemented, but marketplace records are not yet scoped to their owning user/profile. Do not expose real customer data until ownership checks and tenant isolation are added to every read and write.
+- mockPayments only logs. Implement M-Pesa Daraja STK Push, B2C payouts, verified callbacks, reconciliation and reversals before accepting real money.
+- USSD callbacks need gateway signature/secret verification and abuse protection.
+- Add login/register rate limits, password reset, phone/email verification and session revocation.
 - Quality disputes need photo evidence and a grading workflow on delivery.
-- Matching uses straight-line distance and a fixed 45 km/h. Swap in road routing (OSRM or Valhalla) and weather-aware risk.
-- Dashboard polls every 4 s; move to SSE or WebSockets from the `events` stream.
-- Idempotency has a small first-use race; use `SETNX` as a lock for strict guarantees.
+- Matching uses straight-line distance and a fixed speed; use road routing and weather-aware risk for operational accuracy.
+- Dashboard polls every 4 s; move to SSE or WebSockets when needed.
+- Idempotency has a small first-use race; use a Redis SETNX lock for strict guarantees.
