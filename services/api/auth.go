@@ -52,8 +52,14 @@ func currentClaims(r *http.Request)authClaims{claims,_:=r.Context().Value(authCo
 // Action-level role checks are paired with profile ownership predicates in handlers.go.
 func authorize(next http.Handler)http.Handler{
 	return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
-		role:=currentClaims(r).Role;if r.Method!="POST"{next.ServeHTTP(w,r);return}
-		path:=r.URL.Path;allowed:=true
+		role:=currentClaims(r).Role
+		path:=r.URL.Path
+		if strings.HasPrefix(path,"/api/settlements") && role!="admin" {
+			writeJSON(w,http.StatusForbidden,map[string]string{"error":"administrator access required"})
+			return
+		}
+		if r.Method!="POST"{next.ServeHTTP(w,r);return}
+		allowed:=true
 		switch{
 		case path=="/api/lots"||strings.HasSuffix(path,"/store"):allowed=role=="farmer"||role=="admin"
 		case path=="/api/orders":allowed=role=="buyer"||role=="admin"
