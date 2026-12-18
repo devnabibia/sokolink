@@ -50,10 +50,12 @@ Configure these server-side variables on the API service; never put them in the 
 - `MPESA_B2C_RESULT_URL`: public HTTPS URL ending in `/api/payments/mpesa/b2c/result`.
 - `MPESA_B2C_TIMEOUT_URL`: public HTTPS URL ending in `/api/payments/mpesa/b2c/timeout`.
 - `MPESA_B2C_CALLBACK_TOKEN`: a separate random secret of at least 32 characters.
+- `MPESA_B2C_STATUS_RESULT_URL`: public HTTPS URL ending in `/api/payments/mpesa/b2c/status/result`.
+- `MPESA_B2C_STATUS_TIMEOUT_URL`: public HTTPS URL ending in `/api/payments/mpesa/b2c/status/timeout`.
 
 The admin-only Settlements tab can submit a pending farmer payout or buyer refund. Each request is recorded before calling Safaricom with a unique originator conversation ID. An accepted acknowledgement is not payment confirmation. Only a successful result callback with matching amount, recipient and receipt changes escrow to `released` or `refunded` and writes the settlement audit. Failed attempts can be retried; network-ambiguous and timed-out requests are deliberately blocked from automatic retry until reconciled. B2C refunds are new payments to the buyer, not transaction reversals. Do not enable real-money disbursements until Safaricom has approved the B2C product, shortcode, initiator and credentials.
 
-Apply `db/007_b2c_disbursements.sql` after the earlier migrations. B2C uses the same Daraja OAuth consumer key/secret as STK but separate initiator credentials.
+The admin Settlements panel can query Safaricom's Transaction Status API for accepted, timed-out or network-ambiguous B2C requests using the original originator conversation ID. Query callbacks are recorded as evidence only: they do not automatically release escrow or unlock a retry. An administrator must reconcile the returned result and actual M-Pesa receipt before using the manual confirmation workflow. Configure the two status callback URLs above and apply `db/007_b2c_disbursements.sql` followed by `db/008_b2c_status_queries.sql`. B2C uses the same Daraja OAuth consumer key/secret as STK but separate initiator credentials.
 
 ## Settlement reconciliation
 
