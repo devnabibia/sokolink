@@ -7,7 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"	"net/http"
+	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"strconv"
@@ -15,8 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 )
-
 var ErrPayoutPending = errors.New("payment collected; payout requires configured B2C settlement")
 
 type darajaPayments struct {
@@ -123,8 +124,8 @@ func (d *darajaPayments) callback(w http.ResponseWriter,r *http.Request){
 	cb:=payload.Body.Callback
 	if cb.CheckoutRequestID==""{http.Error(w,"missing checkout request",http.StatusBadRequest);return}
 	ctx,cancel:=context.WithTimeout(r.Context(),5*time.Second);defer cancel()
-	var matchID string;var expectedAmount int64;var expectedPhone string;var status string
-	err:=d.db.QueryRow(ctx,`SELECT match_id::text,amount_kes,phone,status FROM payment_transactions WHERE checkout_request_id=$1`,cb.CheckoutRequestID).Scan(&matchID,&expectedAmount,&expectedPhone,&status)
+	var matchID string;var expectedAmount int64;var expectedPhone string;var status string;var matchStatus string
+	err:=d.db.QueryRow(ctx,`SELECT p.match_id::text,p.amount_kes,p.phone,p.status,m.status FROM payment_transactions p JOIN matches m ON m.id=p.match_id WHERE p.checkout_request_id=$1`,cb.CheckoutRequestID).Scan(&matchID,&expectedAmount,&expectedPhone,&status,&matchStatus)
 	if err!=nil {http.Error(w,"unknown checkout request",http.StatusNotFound);return}
 	if status!="pending" {writeJSON(w,http.StatusOK,map[string]string{"status":"already_processed"});return}
 	result:="failed";receipt:="";actualAmount:=int64(0);actualPhone:=""
@@ -145,10 +146,20 @@ func (d *darajaPayments) callback(w http.ResponseWriter,r *http.Request){
 		WHERE checkout_request_id=$1 AND status='pending'`,cb.CheckoutRequestID,result,receipt,cb.ResultCode,cb.ResultDesc,string(rawPayload))
 	if err!=nil||tag.RowsAffected()==0 {http.Error(w,"could not record callback",http.StatusConflict);return}
 	escrowStatus:="failed";event:="payment.failed"
-	if result=="success"{escrowStatus="held";event="payment.held"}
-	if _,err=tx.Exec(ctx,`UPDATE escrow SET status=$2 WHERE match_id=$1::uuid AND status='pending'`,matchID,escrowStatus);err!=nil{http.Error(w,"could not update escrow",http.StatusInternalServerError);return}
+	if result=="success" {
+		escrowStatus="held";event="payment.held"
+		if matchStatus!="accepted" { escrowStatus="refund_pending";event="payment.refund_required" }
+	}
+	tag,updateErr:=tx.Exec(ctx,`UPDATE escrow SET status=$2 WHERE match_id=$1::uuid AND status='pending'`,matchID,escrowStatus)
+	if updateErr!=nil||tag.RowsAffected()==0 {http.Error(w,"could not update escrow",http.StatusConflict);return}
 	if err=emit(ctx,tx,event,map[string]any{"match_id":matchID,"amount_kes":expectedAmount,"receipt":receipt});err!=nil{http.Error(w,"could not record event",http.StatusInternalServerError);return}
 	if err=tx.Commit(ctx);err!=nil{http.Error(w,"could not commit callback",http.StatusInternalServerError);return}
 	writeJSON(w,http.StatusOK,map[string]string{"status":result})
 }
 
+
+func (a *App) mpesaCallback(w http.ResponseWriter,r *http.Request) {
+	p,ok:=a.pay.(*darajaPayments)
+	if !ok {http.Error(w,"payments provider is not Daraja",http.StatusNotFound);return}
+	p.callback(w,r)
+}
