@@ -303,6 +303,14 @@ mod tests {
     }
 
     #[test]
+    fn does_not_create_unassigned_matches_when_fleet_is_empty() {
+        let now = Utc::now();
+        let l = lot("Tomatoes", 500.0, 40.0, now);
+        let o = order("Tomatoes", 500.0, now);
+        assert!(plan(now, &[l], &[o], &[]).is_empty());
+    }
+
+    #[test]
     fn risk_rises_as_time_runs_out() {
         let early = spoilage_risk(90.0, 96.0, "B");
         let late = spoilage_risk(10.0, 96.0, "B");
