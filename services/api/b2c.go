@@ -27,7 +27,7 @@ func (d *darajaPayments) b2cConfig() (b2cConfig, error) {
 	c := b2cConfig{
 		initiator: os.Getenv("MPESA_B2C_INITIATOR_NAME"),
 		credential: os.Getenv("MPESA_B2C_SECURITY_CREDENTIAL"),
-		shortcode: env("MPESA_B2C_SHORTCODE", d.shortcode),
+		shortcode: os.Getenv("MPESA_B2C_SHORTCODE"),
 		resultURL: os.Getenv("MPESA_B2C_RESULT_URL"),
 		timeoutURL: os.Getenv("MPESA_B2C_TIMEOUT_URL"),
 		callbackToken: os.Getenv("MPESA_B2C_CALLBACK_TOKEN"),
@@ -173,6 +173,7 @@ func (a *App) b2cResult(w http.ResponseWriter,r *http.Request) {
 		receipt:=params["TransactionReceipt"]
 		actualAmount,parseErr:=strconv.ParseInt(params["TransactionAmount"],10,64)
 		receiver:=strings.TrimSpace(strings.Split(params["ReceiverPartyPublicName"]," - ")[0])
+		if receipt=="" && res.TransactionID!="" { receipt=res.TransactionID }
 		if receiver=="" || receipt=="" || parseErr!=nil || actualAmount!=amount || receiver!=phone {
 			http.Error(w,"B2C result does not match amount, recipient or receipt",http.StatusConflict);return
 		}
