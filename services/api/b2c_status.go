@@ -31,7 +31,7 @@ func (a *App) requestB2CStatus(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second); defer cancel()
 	tx, err := a.db.Begin(ctx); if err != nil { fail(w, err); return }; defer tx.Rollback(ctx)
 	var id, originalOriginator, status, queryStatus string
-	err = tx.QueryRow(ctx, `SELECT id::text,originator_conversation_id,recipient_phone,kind,status,COALESCE(status_query_status,'')
+	err = tx.QueryRow(ctx, `SELECT id::text,originator_conversation_id,status,COALESCE(status_query_status,'')
 		FROM b2c_disbursements WHERE match_id=$1::uuid ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, r.PathValue("id")).Scan(&id,&originalOriginator,&status,&queryStatus)
 	if errors.Is(err, pgx.ErrNoRows) { http.Error(w,"B2C attempt not found",http.StatusNotFound); return }
 	if err != nil { fail(w,err); return }
