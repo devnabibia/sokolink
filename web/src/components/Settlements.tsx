@@ -66,7 +66,8 @@ export function SettlementsPanel() {
                 {item.b2c_transaction_id && <span>Receipt: {item.b2c_transaction_id}</span>}
               </div>
               {item.status_query_description && <p className="hint">Safaricom status: {item.status_query_description}</p>}
-              {item.status_query_description?.includes('TransactionStatus: Completed') && <div className="line">
+              {item.status_query_receipt && <p className="hint">Verified receipt: {item.status_query_receipt}{item.status_query_amount_kes ? ` · KES ${item.status_query_amount_kes}` : ""}</p>}
+              {item.status_query_status === 'result_received' && item.status_query_transaction_status?.toLowerCase() === 'completed' && !!item.status_query_receipt && <div className="line">
                 <input aria-label="M-Pesa receipt reference" placeholder="M-Pesa receipt" value={references[item.match_id] || ''} onChange={event => setReferences(current => ({ ...current, [item.match_id]: event.target.value }))} />
                 <button type="button" disabled={busy === item.match_id || !(references[item.match_id] || '').trim()} onClick={() => void confirmCompleted(item)}>Confirm completed transfer</button>
               </div>}
