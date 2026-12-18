@@ -16,6 +16,23 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+func extractB2CStatusEvidence(payload map[string]any) (string,string,int64) {
+	result,ok:=payload["Result"].(map[string]any); if !ok || fmt.Sprint(result["ResultCode"])!="0" { return "","",0 }
+	params,ok:=result["ResultParameters"].(map[string]any); if !ok { return "","",0 }
+	items,ok:=params["ResultParameter"].([]any); if !ok { return "","",0 }
+	status,receipt:="",""; var amount int64
+	for _,item:=range items {
+		p,ok:=item.(map[string]any); if !ok { continue }
+		key,value:=fmt.Sprint(p["Key"]),p["Value"]
+		switch key {
+		case "TransactionStatus": status=strings.TrimSpace(fmt.Sprint(value))
+		case "ReceiptNo","TransactionReceipt": receipt=strings.TrimSpace(fmt.Sprint(value))
+		case "Amount","TransactionAmount":
+			switch n:=value.(type) { case float64: amount=int64(n); case string: if parsed,e:=strconv.ParseFloat(n,64); e==nil { amount=int64(parsed) } }
+		}
+	}
+	return status,receipt,amount
+}
 // requestB2CStatus asks Daraja to look up the original B2C request by its
 // OriginatorConversationID. The query callback is evidence for an operator;
 // it never releases escrow or authorizes an automatic retry.
@@ -96,25 +113,11 @@ func (a *App) recordB2CStatusCallback(w http.ResponseWriter,r *http.Request,time
 		if result,ok:=payload["Result"].(map[string]any);ok {
 			description=strings.TrimSpace(fmt.Sprint(result["ResultDesc"]))
 			if description=="<nil>" { description="Safaricom returned a transaction status result" }
-			if fmt.Sprint(result["ResultCode"])=="0" {
-				if params,ok:=result["ResultParameters"].(map[string]any);ok {
-					if items,ok:=params["ResultParameter"].([]any);ok {
-						for _,item:=range items {
-							p,ok:=item.(map[string]any); if !ok { continue }
-							key,value:=fmt.Sprint(p["Key"]),p["Value"]
-							switch key {
-							case "TransactionStatus": transactionStatus=strings.TrimSpace(fmt.Sprint(value))
-							case "ReceiptNo","TransactionReceipt": receipt=strings.TrimSpace(fmt.Sprint(value))
-							case "Amount","TransactionAmount":
-								switch n:=value.(type) { case float64: amountKES=int64(n); case string: if parsed,e:=strconv.ParseFloat(n,64); e==nil { amountKES=int64(parsed) } }
-							}
-						}
-					}
-				}
-				description += " · TransactionStatus: "+transactionStatus
-				if receipt!="" { description += " · Receipt: "+receipt }
-			}
 		}
+		transactionStatus,receipt,amount := extractB2CStatusEvidence(payload)
+		if amount>0 { amountKES=amount }
+		if transactionStatus!="" { description += " · TransactionStatus: "+transactionStatus }
+		if receipt!="" { description += " · Receipt: "+receipt }
 	}
 	tag,err:=a.db.Exec(ctx,`UPDATE b2c_disbursements SET status_query_status=$2,status_query_description=$3,status_query_payload=$4::jsonb,
 		status_query_transaction_status=NULLIF($5,''),status_query_receipt=NULLIF($6,''),status_query_amount_kes=$7,updated_at=now()
