@@ -181,6 +181,12 @@ pub fn plan(
             let Some((i, score, dist, eta, price)) = best else { break };
             let qty = lot.remaining_kg.min(orders[i].remaining_kg);
             let (transporter_id, qty) = assign(&mut free, lot.lat, lot.lng, qty);
+            // Do not create phantom matches when the available fleet is exhausted.
+            // A partial load may be assigned to the largest truck; the remainder
+            // waits for a later matcher cycle when another vehicle becomes free.
+            if transporter_id.is_none() {
+                break;
+            }
 
             lot.remaining_kg -= qty;
             orders[i].remaining_kg -= qty;
