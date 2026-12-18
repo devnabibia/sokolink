@@ -1,0 +1,152 @@
+package main
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+type authClaims struct {
+	UserID string `json:"sub"`
+	Role   string `json:"role"`
+	Exp    int64  `json:"exp"`
+}
+
+type authContextKey struct{}
+
+func (a *App) signToken(claims authClaims) (string, error) {
+	payload, err := json.Marshal(claims)
+	if err != nil { return "", err }
+	body := base64.RawURLEncoding.EncodeToString(payload)
+	mac := hmac.New(sha256.New, a.authSecret)
+	mac.Write([]byte(body))
+	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return body + "." + sig, nil
+}
+
+func (a *App) verifyToken(token string) (authClaims, bool) {
+	var claims authClaims
+	parts := strings.Split(token, ".")
+	if len(parts) != 2 { return claims, false }
+	mac := hmac.New(sha256.New, a.authSecret)
+	mac.Write([]byte(parts[0]))
+	sig, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || !hmac.Equal(sig, mac.Sum(nil)) { return claims, false }
+	payload, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil || json.Unmarshal(payload, &claims) != nil { return claims, false }
+	if claims.UserID == "" || claims.Exp <= time.Now().Unix() { return claims, false }
+	return claims, true
+}
+
+func (a *App) authenticate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header := strings.TrimSpace(r.Header.Get("Authorization"))
+		if !strings.HasPrefix(header, "Bearer ") {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error":"authentication required"})
+			return
+		}
+		claims, ok := a.verifyToken(strings.TrimSpace(strings.TrimPrefix(header, "Bearer ")))
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error":"invalid or expired token"})
+			return
+		}
+		ctx := context.WithValue(r.Context(), authContextKey{}, claims)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func currentClaims(r *http.Request) authClaims {
+	claims, _ := r.Context().Value(authContextKey{}).(authClaims)
+	return claims
+}
+
+func requireRole(roles ...string) func(http.Handler) http.Handler {
+	allowed := make(map[string]bool, len(roles))
+	for _, role := range roles { allowed[role] = true }
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !allowed[currentClaims(r).Role] {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error":"your account role cannot perform this action"})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func (a *App) register(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name string `json:"name"`
+		Phone string `json:"phone"`
+		Email string `json:"email"`
+		Password string `json:"password"`
+		Role string `json:"role"`
+	}
+	if err := readJSON(r, &in); err != nil { fail(w, err); return }
+	in.Name, in.Phone, in.Email, in.Role = strings.TrimSpace(in.Name), strings.TrimSpace(in.Phone), strings.ToLower(strings.TrimSpace(in.Email)), strings.TrimSpace(in.Role)
+	if in.Name == "" || in.Phone == "" || len(in.Password) < 10 {
+		fail(w, badInput("name, phone and a password of at least 10 characters are required")); return
+	}
+	if in.Role != "farmer" && in.Role != "buyer" && in.Role != "transporter" && in.Role != "admin" {
+		fail(w, badInput("role must be farmer, buyer or transporter")); return
+	}
+	if in.Role == "admin" && (os.Getenv("ADMIN_EMAIL") == "" || in.Email != strings.ToLower(strings.TrimSpace(os.Getenv("ADMIN_EMAIL")))) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error":"admin registration is restricted"}); return
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
+	if err != nil { fail(w, err); return }
+	var id string
+	err = a.db.QueryRow(r.Context(), `INSERT INTO users(name, phone, email, password_hash, role)
+		VALUES($1,$2,NULLIF($3,''),$4,$5) RETURNING id::text`, in.Name, in.Phone, in.Email, string(hash), in.Role).Scan(&id)
+	if err != nil {
+		if strings.Contains(err.Error(), "duplicate key") {
+			conflict(w, "an account with that phone or email already exists"); return
+		}
+		fail(w, err); return
+	}
+	token, err := a.signToken(authClaims{UserID:id, Role:in.Role, Exp:time.Now().Add(24*time.Hour).Unix()})
+	if err != nil { fail(w, err); return }
+	writeJSON(w, http.StatusCreated, map[string]any{"token":token,"token_type":"Bearer","expires_in":86400,"user":map[string]string{"id":id,"name":in.Name,"phone":in.Phone,"email":in.Email,"role":in.Role}})
+}
+
+func (a *App) login(w http.ResponseWriter, r *http.Request) {
+	var in struct { Identifier string `json:"identifier"`; Password string `json:"password"` }
+	if err := readJSON(r, &in); err != nil { fail(w, err); return }
+	identifier := strings.TrimSpace(in.Identifier)
+	if identifier == "" || in.Password == "" {
+		fail(w, badInput("identifier and password are required")); return
+	}
+	var id, name, phone, email, role, hash string
+	err := a.db.QueryRow(r.Context(), `SELECT id::text,name,phone,COALESCE(email,''),role,password_hash
+		FROM users WHERE phone=$1 OR email=LOWER($1) LIMIT 1`, identifier).Scan(&id,&name,&phone,&email,&role,&hash)
+	if err != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error":"invalid credentials"}); return
+	}
+	token, err := a.signToken(authClaims{UserID:id, Role:role, Exp:time.Now().Add(24*time.Hour).Unix()})
+	if err != nil { fail(w, err); return }
+	writeJSON(w, http.StatusOK, map[string]any{"token":token,"token_type":"Bearer","expires_in":86400,"user":map[string]string{"id":id,"name":name,"phone":phone,"email":email,"role":role}})
+}
+
+func newAuthSecret() ([]byte, error) {
+	secret := os.Getenv("AUTH_SECRET")
+	if secret != "" {
+		if len(secret) < 32 { return nil, badInput("AUTH_SECRET must contain at least 32 characters") }
+		return []byte(secret), nil
+	}
+	if os.Getenv("RENDER") == "true" || os.Getenv("GO_ENV") == "production" {
+		return nil, badInput("AUTH_SECRET is required in production")
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil { return nil, err }
+	return []byte(hex.EncodeToString(b)), nil
+}
