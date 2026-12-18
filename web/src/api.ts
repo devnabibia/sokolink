@@ -46,6 +46,8 @@ export const api = {
   settlements: () => call<Settlement[]>('/settlements'),
   confirmSettlement: (matchId: string, reference: string) =>
     call<{ status: string; amount_kes: number }>('/settlements/' + matchId + '/confirm', 'POST', { reference }),
+  dispatchB2C: (matchId: string) =>
+    call<{ status: string; attempt_id: string }>('/settlements/' + matchId + '/dispatch', 'POST'),
   createLot: (b: unknown) => call<{ id: string }>('/lots', 'POST', b, true),
   createOrder: (b: unknown) => call<{ id: string }>('/orders', 'POST', b, true),
   createTransporter: (b: unknown) => call<{ id: string }>('/transporters', 'POST', b, true),
