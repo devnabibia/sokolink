@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState } from 'react'
 import { api, type Settlement } from '../api'
 import { kes, kg } from '../format'
 
@@ -27,7 +27,7 @@ export function SettlementsPanel() {
     <main>
       <section>
         <h2>Settlement reconciliation</h2>
-        <p className="hint">Record a payout or refund only after the transfer is visible in M-Pesa. This does not send money.</p>
+        <p className="hint">Send approved B2C payouts to farmers and refunds to buyers. Escrow updates only after Safaricom confirms the transfer.</p>
         {error && <p className="auth-error" role="alert">{error}</p>}
         {loading && <p className="empty">Loading pending settlements…</p>}
         {!loading && items.length === 0 && <p className="empty">No settlements are waiting for reconciliation.</p>}
