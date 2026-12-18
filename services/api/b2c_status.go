@@ -30,14 +30,14 @@ func (a *App) requestB2CStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second); defer cancel()
 	tx, err := a.db.Begin(ctx); if err != nil { fail(w, err); return }; defer tx.Rollback(ctx)
-	var id, originalOriginator, phone, kind, status, queryStatus string
+	var id, originalOriginator, status, queryStatus string
 	err = tx.QueryRow(ctx, `SELECT id::text,originator_conversation_id,recipient_phone,kind,status,COALESCE(status_query_status,'')
-		FROM b2c_disbursements WHERE match_id=$1::uuid ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, r.PathValue("id")).Scan(&id,&originalOriginator,&phone,&kind,&status,&queryStatus)
+		FROM b2c_disbursements WHERE match_id=$1::uuid ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, r.PathValue("id")).Scan(&id,&originalOriginator,&status,&queryStatus)
 	if errors.Is(err, pgx.ErrNoRows) { http.Error(w,"B2C attempt not found",http.StatusNotFound); return }
 	if err != nil { fail(w,err); return }
 	if status != "submission_unknown" && status != "timed_out" && status != "accepted" { conflict(w,"only an unresolved or accepted B2C attempt can be queried"); return }
 	if queryStatus == "submitting" || queryStatus == "accepted" { conflict(w,"a transaction status query is already in progress"); return }
-	queryID, err := newOriginatorID(); if err != nil { fail(w,err); return }
+	queryID := originalOriginator
 	_, err = tx.Exec(ctx,`UPDATE b2c_disbursements SET status_query_originator_id=$2,status_query_status='submitting',status_query_payload=NULL,updated_at=now() WHERE id=$1::uuid`,id,queryID)
 	if err != nil { fail(w,err); return }
 	if err=tx.Commit(ctx); err!=nil { fail(w,err); return }
