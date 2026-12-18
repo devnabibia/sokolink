@@ -65,7 +65,7 @@ func (d *darajaPayments) accessToken(ctx context.Context)(string,error) {
 }
 
 func normalizeKEPhone(phone string)(string,error){
-	p:=strings.TrimSpace(phone);p=strings.NewReplacer("+"," ","-",""," ","","(","",")","").Replace(p)
+	p:=strings.TrimSpace(phone);p=strings.NewReplacer("+","","-",""," ","","(","",")","").Replace(p)
 	if strings.HasPrefix(p,"0"){p="254"+p[1:]} else if strings.HasPrefix(p,"7")||strings.HasPrefix(p,"1"){p="254"+p}
 	if len(p)!=12 || !strings.HasPrefix(p,"254") {return "",errors.New("buyer phone must be a Kenyan mobile number")}
 	for _,r:=range p {if r<'0'||r>'9'{return "",errors.New("buyer phone must contain digits only")}}
@@ -117,7 +117,7 @@ type darajaCallback struct {
 
 func (d *darajaPayments) callback(w http.ResponseWriter,r *http.Request){
 	provided:=r.URL.Query().Get("token")
-	if len(provided)!=len(d.callbackToken)||subtle.ConstantTimeCompare([]byte(provided),[]byte(d.callbackToken))!=1 {http.Error(w,"unauthorized",http.StatusUnauthorized);return}
+	if len(d.callbackToken)<32 || len(provided)!=len(d.callbackToken)||subtle.ConstantTimeCompare([]byte(provided),[]byte(d.callbackToken))!=1 {http.Error(w,"unauthorized",http.StatusUnauthorized);return}
 	r.Body=http.MaxBytesReader(w,r.Body,64<<10)
 	var payload darajaCallback
 	if err:=json.NewDecoder(r.Body).Decode(&payload);err!=nil{http.Error(w,"bad callback",http.StatusBadRequest);return}
@@ -132,9 +132,9 @@ func (d *darajaPayments) callback(w http.ResponseWriter,r *http.Request){
 	if cb.ResultCode==0 {
 		for _,item:=range cb.Metadata.Items {
 			switch item.Name {
-			case "MpesaReceiptNumber": receipt=fmt.Sprint(item.Value)
-			case "Amount": actualAmount,_=strconv.ParseInt(fmt.Sprint(item.Value),10,64)
-			case "PhoneNumber": actualPhone=fmt.Sprint(item.Value)
+			case "MpesaReceiptNumber": receipt=callbackValueString(item.Value)
+			case "Amount": actualAmount,_=strconv.ParseInt(callbackValueString(item.Value),10,64)
+			case "PhoneNumber": actualPhone=callbackValueString(item.Value)
 			}
 		}
 		if receipt==""||actualAmount!=expectedAmount||actualPhone!=expectedPhone {http.Error(w,"payment callback details do not match request",http.StatusConflict);return}
@@ -162,4 +162,9 @@ func (a *App) mpesaCallback(w http.ResponseWriter,r *http.Request) {
 	p,ok:=a.pay.(*darajaPayments)
 	if !ok {http.Error(w,"payments provider is not Daraja",http.StatusNotFound);return}
 	p.callback(w,r)
+}
+
+func callbackValueString(v any) string {
+	if n,ok:=v.(float64);ok { return strconv.FormatInt(int64(n),10) }
+	return fmt.Sprint(v)
 }
