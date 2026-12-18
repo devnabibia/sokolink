@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"os/signal"
 	"syscall"
 	"time"
@@ -34,7 +35,11 @@ func main(){
 	js,err:=nc.JetStream();if err!=nil{log.Fatalf("jetstream: %v",err)}
 	_,err=js.AddStream(&nats.StreamConfig{Name:"SOKO",Subjects:[]string{"lot.>","order.>","match.>","delivery.>","storage.>","payment.>","pickup.>"},MaxAge:30*24*time.Hour})
 	if err!=nil{log.Fatalf("stream: %v",err)}
-	app:=&App{db:db,rdb:rdb,js:js,pay:mockPayments{},authSecret:authSecret}
+	var payments Payments = mockPayments{}
+	provider:=strings.ToLower(env("PAYMENTS_PROVIDER","mock"))
+	if provider=="daraja" { payments=newDarajaPayments(db) } else if provider!="mock" { log.Fatalf("unsupported PAYMENTS_PROVIDER: %s",provider) }
+	if (os.Getenv("RENDER")=="true"||os.Getenv("GO_ENV")=="production") && provider=="mock" { log.Fatal("PAYMENTS_PROVIDER=daraja is required in production; mock payments are disabled") }
+	app:=&App{db:db,rdb:rdb,js:js,pay:payments,authSecret:authSecret}
 	if err:=app.ensureAdmin(ctx);err!=nil{log.Fatalf("admin bootstrap: %v",err)}
 	go app.relayOutbox(ctx)
 	if err:=app.consumeEvents(ctx);err!=nil{log.Fatalf("event consumer: %v",err)}
