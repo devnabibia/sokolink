@@ -122,11 +122,12 @@ func (d *darajaPayments) callback(w http.ResponseWriter,r *http.Request){
 	var payload darajaCallback
 	if err:=json.NewDecoder(r.Body).Decode(&payload);err!=nil{http.Error(w,"bad callback",http.StatusBadRequest);return}
 	cb:=payload.Body.Callback
-	if cb.CheckoutRequestID==""{http.Error(w,"missing checkout request",http.StatusBadRequest);return}
+	if cb.CheckoutRequestID==""||cb.MerchantRequestID==""{http.Error(w,"missing checkout identifiers",http.StatusBadRequest);return}
 	ctx,cancel:=context.WithTimeout(r.Context(),5*time.Second);defer cancel()
-	var matchID string;var expectedAmount int64;var expectedPhone string;var status string;var matchStatus string
-	err:=d.db.QueryRow(ctx,`SELECT p.match_id::text,p.amount_kes,p.phone,p.status,m.status FROM payment_transactions p JOIN matches m ON m.id=p.match_id WHERE p.checkout_request_id=$1`,cb.CheckoutRequestID).Scan(&matchID,&expectedAmount,&expectedPhone,&status,&matchStatus)
+	var matchID,expectedPhone,status,matchStatus,merchantRequestID string;var expectedAmount int64
+	err:=d.db.QueryRow(ctx,`SELECT p.match_id::text,p.amount_kes,p.phone,p.status,m.status,p.merchant_request_id FROM payment_transactions p JOIN matches m ON m.id=p.match_id WHERE p.checkout_request_id=$1`,cb.CheckoutRequestID).Scan(&matchID,&expectedAmount,&expectedPhone,&status,&matchStatus,&merchantRequestID)
 	if err!=nil {http.Error(w,"unknown checkout request",http.StatusNotFound);return}
+	if cb.MerchantRequestID!=merchantRequestID {http.Error(w,"merchant request mismatch",http.StatusConflict);return}
 	if status!="pending" {writeJSON(w,http.StatusOK,map[string]string{"status":"already_processed"});return}
 	result:="failed";receipt:="";actualAmount:=int64(0);actualPhone:=""
 	if cb.ResultCode==0 {
@@ -149,8 +150,8 @@ func (d *darajaPayments) callback(w http.ResponseWriter,r *http.Request){
 	if result=="success" {
 		escrowStatus="held";event="payment.held"
 		if matchStatus!="accepted" { escrowStatus="refund_pending";event="payment.refund_required" }
-	}
-	tag,updateErr:=tx.Exec(ctx,`UPDATE escrow SET status=$2 WHERE match_id=$1::uuid AND status='pending'`,matchID,escrowStatus)
+	} else if matchStatus=="cancelled" { escrowStatus="cancelled" }
+	tag,updateErr:=tx.Exec(ctx,`UPDATE escrow SET status=$2 WHERE match_id=$1::uuid AND status IN ('pending','cancelled')`,matchID,escrowStatus)
 	if updateErr!=nil||tag.RowsAffected()==0 {http.Error(w,"could not update escrow",http.StatusConflict);return}
 	if err=emit(ctx,tx,event,map[string]any{"match_id":matchID,"amount_kes":expectedAmount,"receipt":receipt});err!=nil{http.Error(w,"could not record event",http.StatusInternalServerError);return}
 	if err=tx.Commit(ctx);err!=nil{http.Error(w,"could not commit callback",http.StatusInternalServerError);return}
