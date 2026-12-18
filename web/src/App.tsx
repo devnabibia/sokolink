@@ -4,9 +4,10 @@ import { useBoard } from './useBoard'
 import { ActivityPanel, LotsPanel, MatchesPanel, StatsStrip } from './components/Board'
 import { ListLotForm, PostOrderForm } from './components/Forms'
 import { Fleet } from './components/Fleet'
+import { SettlementsPanel } from './components/Settlements'
 
-type Tab = 'board' | 'lot' | 'order' | 'fleet'
-const TABS: [Tab, string][] = [['board', 'Board'], ['lot', 'List produce'], ['order', 'Post demand'], ['fleet', 'Fleet and storage']]
+type Tab = 'board' | 'lot' | 'order' | 'fleet' | 'settlements'
+const TABS: [Tab, string][] = [['board', 'Board'], ['lot', 'List produce'], ['order', 'Post demand'], ['fleet', 'Fleet and storage'], ['settlements', 'Settlements']]
 
 function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: SessionUser) => void }) {
   const [mode, setMode] = useState<'login' | 'register'>('login')
@@ -77,7 +78,7 @@ export default function App() {
         <div><h1>SokoLink</h1><p>Moving produce to buyers before the shelf-life clock runs out.</p></div>
         <div className="account"><span>{user.name} · {user.role}</span><button className="quiet" onClick={() => { clearSession(); setUser(null) }}>Sign out</button></div>
         <nav aria-label="Sections">
-          {TABS.map(([id, label]) => <button key={id} className={tab === id ? 'tab on' : 'tab'} aria-current={tab === id} onClick={() => setTab(id)}>{label}</button>)}
+          {TABS.filter(([id]) => id !== 'settlements' || user.role === 'admin').map(([id, label]) => <button key={id} className={tab === id ? 'tab on' : 'tab'} aria-current={tab === id} onClick={() => setTab(id)}>{label}</button>)}
         </nav>
       </header>
       {error && <div className="banner" role="alert">Cannot reach the API ({error}). Retrying every few seconds.</div>}
@@ -96,6 +97,7 @@ export default function App() {
       {tab === 'lot' && <main className="narrow"><ListLotForm crops={board.crops} onDone={ok} onError={bad} /></main>}
       {tab === 'order' && <main className="narrow"><PostOrderForm crops={board.crops} onDone={ok} onError={bad} /></main>}
       {tab === 'fleet' && <main><Fleet transporters={board.transporters} warehouses={board.warehouses} onDone={ok} onError={bad} /></main>}
+      {tab === 'settlements' && user.role === 'admin' && <SettlementsPanel />}
     </div>
   )
 }
