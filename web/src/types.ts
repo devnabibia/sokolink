@@ -18,7 +18,7 @@ export interface Match {
   id: string; status: 'proposed' | 'accepted' | 'picked_up' | 'delivered' | 'cancelled'
   crop: string; quantity_kg: number; price_per_kg: number; amount_kes: number
   distance_km: number; eta_hours: number; farmer: string; buyer: string
-  transporter: string | null; escrow_status: 'held' | 'released' | 'refunded' | null
+  transporter: string | null; escrow_status: 'pending' | 'held' | 'failed' | 'payout_pending' | 'released' | 'refund_pending' | 'refunded' | 'cancelled' | null
 }
 
 export interface Transporter {
