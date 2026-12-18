@@ -25,7 +25,7 @@ Public endpoints:
 
 All /api/* marketplace endpoints require Authorization: Bearer <token>. Write actions are role-gated. Admin accounts cannot self-register; configure ADMIN_EMAIL, ADMIN_PHONE, and ADMIN_PASSWORD (at least 12 characters) to bootstrap the first admin on API startup. Set AUTH_SECRET to a random secret of at least 32 characters in production. Never use the local development signing key in a deployed environment.
 
-For an existing database, apply db/003_users.sql before deploying this API version. SQL files in db/ are automatically applied only when a new Docker Postgres data volume is initialized; they are not an automatic migration system for an existing hosted database.
+For an existing database, apply db/003_users.sql and then db/004_profile_ownership.sql before deploying this API version. The profile-ownership migration adds explicit user links to farmer, buyer and transporter profiles. Existing profiles remain unclaimed; they are never silently assigned to a new account based only on a matching phone number. SQL files in db/ are automatically applied only when a new Docker Postgres data volume is initialized; they are not an automatic migration system for an existing hosted database.
 
 ## Layout
 
@@ -59,7 +59,7 @@ Lifecycle: proposed → accepted (escrow held) → picked_up → delivered (escr
 
 ## Production blockers
 
-- Action-level role checks are implemented, but marketplace records are not yet scoped to their owning user/profile. Do not expose real customer data until ownership checks and tenant isolation are added to every read and write.
+- Farmer, buyer and transporter profiles are linked to authenticated user IDs when first created. Profile creation cannot take over an existing unclaimed phone record. Cold-storage requests, transporter GPS updates and match accept/pickup/delivery/decline actions are checked against the linked profile. Marketplace listings and aggregate statistics remain shared across participants by design; transporter phone numbers are not exposed in the public fleet list.
 - mockPayments only logs. Implement M-Pesa Daraja STK Push, B2C payouts, verified callbacks, reconciliation and reversals before accepting real money.
 - USSD callbacks need gateway signature/secret verification and abuse protection.
 - Add login/register rate limits, password reset, phone/email verification and session revocation.
