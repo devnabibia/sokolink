@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -351,7 +352,7 @@ func (a *App) acceptMatch(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	amount := qty * price
+	amount := math.Round(qty * price)
 	if err := a.pay.Hold(ctx, id, amount); err != nil {
 		fail(w, err)
 		return
