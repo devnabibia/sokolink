@@ -61,3 +61,41 @@ func TestExtractB2CStatusEvidenceRejectsNonzeroResult(t *testing.T) {
 		t.Fatalf("accepted evidence from failed query: %q %q %d", status, receipt, amount)
 	}
 }
+
+func TestParseB2CStatusAmount(t *testing.T) {
+	tests := []struct {
+		name string
+		value any
+		want int64
+	}{
+		{name: "integer JSON number", value: float64(1250), want: 1250},
+		{name: "integer string", value: "1250", want: 1250},
+		{name: "decimal whole shillings", value: "1250.00", want: 1250},
+		{name: "fractional amount rejected", value: "1250.50", want: 0},
+		{name: "negative amount rejected", value: float64(-1), want: 0},
+		{name: "invalid amount rejected", value: "not-a-number", want: 0},
+		{name: "unexpected type rejected", value: true, want: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := parseB2CStatusAmount(tt.value); got != tt.want {
+				t.Fatalf("parseB2CStatusAmount(%v) = %d, want %d", tt.value, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestExtractB2CStatusEvidenceRejectsFractionalAmount(t *testing.T) {
+	payload := map[string]any{"Result": map[string]any{
+		"ResultCode": float64(0),
+		"ResultParameters": map[string]any{"ResultParameter": []any{
+			map[string]any{"Key": "TransactionStatus", "Value": "Completed"},
+			map[string]any{"Key": "ReceiptNo", "Value": "QAB12CD34"},
+			map[string]any{"Key": "Amount", "Value": "1250.50"},
+		}},
+	}}
+	status, receipt, amount := extractB2CStatusEvidence(payload)
+	if status != "Completed" || receipt != "QAB12CD34" || amount != 0 {
+		t.Fatalf("fractional amount was not rejected: %q %q %d", status, receipt, amount)
+	}
+}
