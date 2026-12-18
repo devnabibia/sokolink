@@ -76,6 +76,8 @@ func (a *App) secureRoutes()http.Handler{
 	mux.HandleFunc("POST /api/payments/mpesa/callback",a.mpesaCallback)
 	mux.HandleFunc("POST /api/payments/mpesa/b2c/result",a.b2cResult)
 	mux.HandleFunc("POST /api/payments/mpesa/b2c/timeout",a.b2cTimeout)
+	mux.HandleFunc("POST /api/payments/mpesa/b2c/status/result",a.b2cStatusResult)
+	mux.HandleFunc("POST /api/payments/mpesa/b2c/status/timeout",a.b2cStatusTimeout)
 	mux.Handle("POST /api/auth/register",authRateLimit(a.rdb,"register",5,time.Hour,http.HandlerFunc(a.register)))
 	mux.Handle("POST /api/auth/login",authRateLimit(a.rdb,"login",10,15*time.Minute,http.HandlerFunc(a.login)))
 	mux.Handle("/api/",a.authenticate(authorize(inner)));mux.Handle("/healthz",inner);mux.Handle("/readyz",inner);mux.Handle("/ussd",inner)
