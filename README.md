@@ -25,7 +25,7 @@ Public endpoints:
 
 All /api/* marketplace endpoints require Authorization: Bearer <token>. Write actions are role-gated. Admin accounts cannot self-register; configure ADMIN_EMAIL, ADMIN_PHONE, and ADMIN_PASSWORD (at least 12 characters) to bootstrap the first admin on API startup. Set AUTH_SECRET to a random secret of at least 32 characters in production. Never use the local development signing key in a deployed environment.
 
-For an existing database, apply db/002_users.sql before deploying this API version. SQL files in db/ are automatically applied only when a new Docker Postgres data volume is initialized; they are not an automatic migration system for an existing hosted database.
+For an existing database, apply db/003_users.sql before deploying this API version. SQL files in db/ are automatically applied only when a new Docker Postgres data volume is initialized; they are not an automatic migration system for an existing hosted database.
 
 ## Layout
 
