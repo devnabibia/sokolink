@@ -1,8 +1,10 @@
 package main
 
 import (
+	"crypto/subtle"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -31,11 +33,23 @@ func (a *App) ussd(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
+	expected := os.Getenv("USSD_CALLBACK_TOKEN")
+	provided := r.Header.Get("X-USSD-Token")
+	if provided == "" { provided = r.FormValue("token") }
+	if len(expected) < 32 || subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	ctx := r.Context()
 	session, phone, text := r.FormValue("sessionId"), r.FormValue("phoneNumber"), r.FormValue("text")
 	reply := func(s string) {
 		w.Header().Set("Content-Type", "text/plain")
 		w.Write([]byte(s))
+	}
+	var userID string
+	if err := a.db.QueryRow(ctx, `SELECT id::text FROM users WHERE phone=$1 AND role='farmer' AND active=true`, phone).Scan(&userID); err != nil {
+		reply("END Please register a SokoLink farmer account before using USSD.")
+		return
 	}
 	steps := []string{}
 	if text != "" {
@@ -64,8 +78,8 @@ func (a *App) ussd(w http.ResponseWriter, r *http.Request) {
 		lots, err := a.queryJSON(ctx, `
 			SELECT l.crop, l.remaining_kg, GREATEST(EXTRACT(EPOCH FROM (l.expires_at - now())) / 3600, 0)::float8 AS hrs
 			FROM lots l JOIN farmers f ON f.id = l.farmer_id
-			WHERE f.phone = $1 AND l.status IN ('open','matched','in_transit')
-			ORDER BY l.expires_at LIMIT 3`, phone)
+			WHERE f.user_id = $1::uuid AND l.status IN ('open','matched','in_transit')
+			ORDER BY l.expires_at LIMIT 3`, userID)
 		if err != nil || len(lots) == 0 {
 			reply("END You have no active lots.")
 			return
@@ -130,7 +144,7 @@ func (a *App) ussd(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h := hubs[hi]
-		_, err = a.createLot(ctx, LotInput{
+		_, err = a.createLot(ctx, userID, LotInput{
 			FarmerPhone: phone, Crop: crops[ci], QuantityKg: qty, Grade: grades[gi], Lat: h.Lat, Lng: h.Lng,
 		})
 		if err != nil {
