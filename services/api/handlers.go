@@ -271,6 +271,17 @@ func (a *App) postOrder(w http.ResponseWriter, r *http.Request) {
 		fail(w, badInput("buyer_phone, crop, quantity_kg and max_price_per_kg are required"))
 		return
 	}
+	var registeredPhone string
+	if err := a.db.QueryRow(r.Context(), `SELECT phone FROM users WHERE id=$1::uuid`, currentClaims(r).UserID).Scan(&registeredPhone); err != nil {
+		fail(w, err); return
+	}
+	accountPhone, phoneErr := normalizeKEPhone(registeredPhone)
+	requestPhone, requestErr := normalizeKEPhone(in.BuyerPhone)
+	if phoneErr != nil || requestErr != nil || accountPhone != requestPhone {
+		fail(w, badInput("the buyer phone used for M-Pesa must match the phone on the signed-in account"))
+		return
+	}
+	in.BuyerPhone = accountPhone
 	if in.MinGrade == "" {
 		in.MinGrade = "B"
 	}
