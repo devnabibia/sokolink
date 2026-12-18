@@ -46,7 +46,7 @@ The initial integration collects into the configured SokoLink shortcode. A marke
 Configure these server-side variables on the API service; never put them in the dashboard:
 - `MPESA_B2C_INITIATOR_NAME`: the Daraja API initiator username with the ORG B2C API initiator role.
 - `MPESA_B2C_SECURITY_CREDENTIAL`: the base64 RSA-encrypted initiator password generated with the matching Safaricom environment certificate (PKCS #1.5).
-- `MPESA_B2C_SHORTCODE`: approved B2C or one-account shortcode.
+- `MPESA_B2C_SHORTCODE`: explicit approved B2C or one-account shortcode (there is no fallback to the STK shortcode).
 - `MPESA_B2C_RESULT_URL`: public HTTPS URL ending in `/api/payments/mpesa/b2c/result`.
 - `MPESA_B2C_TIMEOUT_URL`: public HTTPS URL ending in `/api/payments/mpesa/b2c/timeout`.
 - `MPESA_B2C_CALLBACK_TOKEN`: a separate random secret of at least 32 characters.
@@ -92,6 +92,8 @@ Lifecycle: proposed → accepted (escrow held) → picked_up → delivered (escr
 | POST | /api/orders | Buyer posts demand |
 | POST | /api/lots/{id}/store | Reserve nearest cold room |
 | POST | /api/matches/{id}/accept, pickup, deliver, decline | Match lifecycle |
+| POST | /api/settlements/{match_id}/dispatch | Admin submits a B2C payout or refund request |
+| POST | /api/payments/mpesa/b2c/result, /api/payments/mpesa/b2c/timeout | Safaricom B2C callbacks |
 | POST | /api/transporters, /api/transporters/{id}/location | Transporter profile and GPS ping |
 | POST | /ussd | Africa's Talking-style callback |
 
