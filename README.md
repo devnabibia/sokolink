@@ -23,7 +23,7 @@ Public endpoints:
 - POST /api/auth/login — identifier (phone or email) and password.
 - GET /healthz and GET /readyz.
 
-All /api/* marketplace endpoints require Authorization: Bearer <token>. Write actions are role-gated. Admin accounts cannot self-register; configure ADMIN_EMAIL, ADMIN_PHONE, and ADMIN_PASSWORD (at least 12 characters) to bootstrap the first admin on API startup. Set AUTH_SECRET to a random secret of at least 32 characters in production. Never use the local development signing key in a deployed environment.
+All /api/* marketplace endpoints require Authorization: Bearer <token>. Write actions are role-gated. Admin accounts cannot self-register; configure ADMIN_EMAIL, ADMIN_PHONE, and ADMIN_PASSWORD (at least 12 characters) to bootstrap the first admin on API startup. Set AUTH_SECRET to a random secret of at least 32 characters in production. Set USSD_CALLBACK_TOKEN to a separate random secret of at least 32 characters; the USSD gateway must send it as X-USSD-Token (or the token form field). Never use the local development signing key in a deployed environment.
 
 For an existing database, apply db/003_users.sql and then db/004_profile_ownership.sql before deploying this API version. The profile-ownership migration adds explicit user links to farmer, buyer and transporter profiles. Existing profiles remain unclaimed; they are never silently assigned to a new account based only on a matching phone number. SQL files in db/ are automatically applied only when a new Docker Postgres data volume is initialized; they are not an automatic migration system for an existing hosted database.
 
@@ -61,7 +61,7 @@ Lifecycle: proposed → accepted (escrow held) → picked_up → delivered (escr
 
 - Farmer, buyer and transporter profiles are linked to authenticated user IDs when first created. Profile creation cannot take over an existing unclaimed phone record. Cold-storage requests, transporter GPS updates and match accept/pickup/delivery/decline actions are checked against the linked profile. Marketplace listings and aggregate statistics remain shared across participants by design; transporter phone numbers are masked in the shared fleet list.
 - mockPayments only logs. Implement M-Pesa Daraja STK Push, B2C payouts, verified callbacks, reconciliation and reversals before accepting real money.
-- USSD callbacks need gateway signature/secret verification and abuse protection.
+- USSD callbacks require the configured shared callback token and are scoped to an active farmer account.
 - Login and registration are rate-limited by client IP. Password reset, phone/email verification and session revocation remain outstanding.
 - Quality disputes need photo evidence and a grading workflow on delivery.
 - Matching uses straight-line distance and a fixed speed; use road routing and weather-aware risk for operational accuracy.
