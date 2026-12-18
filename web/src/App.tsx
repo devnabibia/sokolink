@@ -84,7 +84,7 @@ export default function App() {
       <div className={toast ? (toast.bad ? 'toast bad' : 'toast') : 'toast hidden'} role="status" aria-live="polite">{toast?.text}</div>
       {tab === 'board' && <main><StatsStrip stats={board.stats} /><div className="grid">
         <LotsPanel lots={board.lots} onStore={id => run(() => api.coldStore(id), 'Lot moved to a cold room.')} />
-        <MatchesPanel matches={board.matches} onAction={(id, action) => run(() => api.matchAction(id, action), (result => {
+        <MatchesPanel matches={board.matches} onAction={(id, action) => run(() => api.matchAction(id, action), result => {
           const data = result as { status?: string; payout_status?: string }
           if (action === 'accept' && data.status === 'awaiting_payment') return 'STK Push sent to the buyer. Waiting for M-Pesa confirmation.'
           if (action === 'deliver' && data.payout_status === 'payout_pending') return 'Delivery confirmed. Payout is pending manual settlement.'
