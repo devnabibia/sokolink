@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,22 +17,61 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func extractB2CStatusEvidence(payload map[string]any) (string,string,int64) {
-	result,ok:=payload["Result"].(map[string]any); if !ok || fmt.Sprint(result["ResultCode"])!="0" { return "","",0 }
-	params,ok:=result["ResultParameters"].(map[string]any); if !ok { return "","",0 }
-	items,ok:=params["ResultParameter"].([]any); if !ok { return "","",0 }
-	status,receipt:="",""; var amount int64
-	for _,item:=range items {
-		p,ok:=item.(map[string]any); if !ok { continue }
-		key,value:=fmt.Sprint(p["Key"]),p["Value"]
+func parseB2CStatusAmount(value any) int64 {
+	var parsed float64
+	switch n := value.(type) {
+	case float64:
+		parsed = n
+	case int:
+		return int64(n)
+	case int64:
+		return n
+	case json.Number:
+		v, err := n.Float64()
+		if err != nil { return 0 }
+		parsed = v
+	case string:
+		v, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
+		if err != nil { return 0 }
+		parsed = v
+	default:
+		return 0
+	}
+	if math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed < 0 || parsed > float64(math.MaxInt64) || math.Trunc(parsed) != parsed {
+		return 0
+	}
+	return int64(parsed)
+}
+
+func extractB2CStatusEvidence(payload map[string]any) (string, string, int64) {
+	result, ok := payload["Result"].(map[string]any)
+	if !ok || fmt.Sprint(result["ResultCode"]) != "0" {
+		return "", "", 0
+	}
+	params, ok := result["ResultParameters"].(map[string]any)
+	if !ok {
+		return "", "", 0
+	}
+	items, ok := params["ResultParameter"].([]any)
+	if !ok {
+		return "", "", 0
+	}
+	status, receipt := "", ""
+	var amount int64
+	for _, item := range items {
+		p, ok := item.(map[string]any)
+		if !ok { continue }
+		key, value := fmt.Sprint(p["Key"]), p["Value"]
 		switch key {
-		case "TransactionStatus": status=strings.TrimSpace(fmt.Sprint(value))
-		case "ReceiptNo","TransactionReceipt": receipt=strings.TrimSpace(fmt.Sprint(value))
-		case "Amount","TransactionAmount":
-			switch n:=value.(type) { case float64: amount=int64(n); case string: if parsed,e:=strconv.ParseFloat(n,64); e==nil { amount=int64(parsed) } }
+		case "TransactionStatus":
+			if s, ok := value.(string); ok { status = strings.TrimSpace(s) }
+		case "ReceiptNo", "TransactionReceipt":
+			if s, ok := value.(string); ok { receipt = strings.TrimSpace(s) }
+		case "Amount", "TransactionAmount":
+			amount = parseB2CStatusAmount(value)
 		}
 	}
-	return status,receipt,amount
+	return status, receipt, amount
 }
 // requestB2CStatus asks Daraja to look up the original B2C request by its
 // OriginatorConversationID. The query callback is evidence for an operator;
