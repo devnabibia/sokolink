@@ -1,6 +1,10 @@
 import type { Crop, EventRow, Lot, Match, Order, Stats, Transporter, Warehouse } from './types'
 
 export interface SessionUser { id: string; name: string; phone: string; email: string; role: string }
+export interface Settlement {
+  match_id: string; status: 'payout_pending' | 'refund_pending'; kind: 'payout' | 'refund'
+  amount_kes: number; recipient_name: string; recipient_phone_masked: string; crop: string; quantity_kg: number
+}
 interface AuthResponse { token: string; user: SessionUser; expires_in: number }
 
 const TOKEN_KEY = 'sokolink_token'
@@ -39,6 +43,9 @@ export const api = {
   transporters: () => call<Transporter[]>('/transporters'),
   warehouses: () => call<Warehouse[]>('/warehouses'),
   events: () => call<EventRow[]>('/events'),
+  settlements: () => call<Settlement[]>('/settlements'),
+  confirmSettlement: (matchId: string, reference: string) =>
+    call<{ status: string; amount_kes: number }>('/settlements/' + matchId + '/confirm', 'POST', { reference }),
   createLot: (b: unknown) => call<{ id: string }>('/lots', 'POST', b, true),
   createOrder: (b: unknown) => call<{ id: string }>('/orders', 'POST', b, true),
   createTransporter: (b: unknown) => call<{ id: string }>('/transporters', 'POST', b, true),
